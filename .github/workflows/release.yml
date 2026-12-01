@@ -9,7 +9,7 @@ on:
       releaseTag:
         description: Release tag matching the project version
         required: true
-        default: v0.2.7
+        default: v0.2.8
         type: string
 
 permissions:
@@ -119,6 +119,42 @@ jobs:
           assert.equal(installers.length, 1, 'Expected one installer for this target');
           for (const path of installers) copyFileSync(path, join('release-assets', basename(path)));
           JS
+      - name: Verify Windows in-place upgrade from v0.2.7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'KnowTrace_0.2.7_x64-setup.exe'
+          Invoke-WebRequest 'https://github.com/guo-straw/AiMemory/releases/download/v0.2.7/KnowTrace_0.2.7_x64-setup.exe' -OutFile $baseline
+          if ((Get-FileHash $baseline).Hash -ne 'aaa3fc111fffd7c44bd6c3545cb881164399e16c3fc17f833f885a9b6e3c8b5c') {
+            throw 'Unexpected v0.2.7 installer checksum'
+          }
+
+          function Invoke-KnowTraceSetup($installer, $options) {
+            $process = Start-Process -FilePath $installer -ArgumentList $options -PassThru -Wait
+            if ($process.ExitCode -ne 0) { throw "Setup exited with $($process.ExitCode)" }
+          }
+
+          $location = Join-Path $env:RUNNER_TEMP 'KnowTrace upgrade check'
+          Invoke-KnowTraceSetup $baseline "/S /D=$location"
+          $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\KnowTrace'
+          if ((Get-ItemProperty $registration).DisplayVersion -ne '0.2.7') { throw 'Baseline install did not complete' }
+
+          $data = Join-Path $env:APPDATA 'app.aimemory.desktop'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $marker = Join-Path $data 'upgrade-check.txt'
+          Set-Content -Path $marker -Value 'preserve user data'
+          Set-ItemProperty -Path $registration -Name 'UninstallString' -Value ('"' + (Join-Path $location 'uninstall-disabled-for-test.exe') + '"')
+
+          $candidate = (Resolve-Path "release-assets/KnowTrace_$($env:RELEASE_VERSION)_x64-setup.exe").Path
+          Invoke-KnowTraceSetup $candidate '/P'
+          $upgraded = Get-ItemProperty $registration
+          if ($upgraded.DisplayVersion -ne $env:RELEASE_VERSION) { throw 'The new version was not installed' }
+          if ($upgraded.InstallLocation.Trim('"') -ne $location) { throw 'The installation directory changed' }
+          if (!(Test-Path (Join-Path $location 'knowtrace.exe'))) { throw 'The upgraded executable is missing' }
+          if ((Get-Content $marker -Raw).Trim() -ne 'preserve user data') { throw 'Application data did not survive the upgrade' }
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -146,18 +182,18 @@ jobs:
           cat > release-notes.md <<'NOTES'
           ## 本次更新
 
-          - 工作台、归档用量、设置和浮层采用玻璃拟态。正文、编辑区和数据表格使用实色底。新增浅色默认预设，石墨夜色同步更新，已保存的主题配置继续加载。
-          - 记忆详情的正文、索引提示、来源和关联记忆统一对齐。向下阅读时，工具栏会显示当前记忆标题。
-          - 页面切换轻淡入，窄窗口侧栏滑入滑出，弹窗、菜单和按钮提供短动效。动效跟随系统的「减少动态效果」设置。
-          - 搜索时显示进度提示。可用上下方向键浏览结果，按 Enter 打开记忆。窄窗口返回列表时保留滚动位置和选中条目的键盘焦点。
-          - Esc 可关闭菜单、仓库弹窗与窄窗口侧栏。关闭仓库弹窗后，键盘焦点回到打开弹窗的控件。
-          - 升级沿用原有记忆库、模型配置和归档进度。
+          - 侧栏新增「记忆访问」，可按 Codex 会话和操作查看查询词、返回的记忆摘要或正文，以及原始 MCP 响应。
+          - 侧栏收起后保留可点击的图标。知迹启动时会启动本机 MCP 服务，在「MCP 接入」可以复制地址或手动启停。
+          - 用量趋势按模型配色堆叠 Tokens、记录数和参考费用，模型分布沿用同一配色。
+          - Windows 安装向导新增知迹图标和中英文指引。应用内下载完成后可直接打开安装包。
 
-          仅提供 macOS arm64、macOS Intel x64 与 Windows x64 三个平台应用安装包，MCP 已内置于应用。
+          ## 安装与升级
 
-          macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装包未签名。
+          - Windows 直接运行安装程序，沿用原目录覆盖升级。若提示知迹正在运行，可从系统托盘选择「完全退出」。
+          - macOS 先完全退出知迹，打开 DMG 后把 KnowTrace 拖到「应用程序」，选择「替换」。
+          - 升级沿用原有记忆库、模型配置、主题配置和归档进度。
 
-          在应用的「MCP 接入」页启动 HTTP 服务并复制地址即可接入。
+          安装包支持 macOS Apple 芯片、macOS Intel 和 Windows x64。macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装包未签名。
           NOTES
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release-assets/* --clobber

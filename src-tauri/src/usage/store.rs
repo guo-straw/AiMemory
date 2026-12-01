@@ -644,6 +644,14 @@ impl Store {
         status: ScanStatus,
     ) -> Result<Overview, String> {
         let _read = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut trend_query = self
+            .db
+            .prepare(&format!(
+                "{PRICED}, bucket AS MATERIALIZED (SELECT * FROM priced r WHERE {WHERE})
+             SELECT NULL,{AGG} FROM bucket r
+             UNION ALL SELECT r.model,{AGG} FROM bucket r GROUP BY r.model"
+            ))
+            .map_err(|e| e.to_string())?;
         let mut trend = Vec::new();
         for b in &f.buckets {
             let bucket = Filters {
@@ -652,10 +660,28 @@ impl Store {
                 buckets: vec![],
                 ..f.clone()
             };
+            let mut rows = trend_query
+                .query_map(params_from_iter(values(&bucket)), |row| {
+                    Ok((row.get::<_, Option<String>>(0)?, summary(row, 1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            let (_, bucket_summary) = rows
+                .next()
+                .ok_or("未返回用量汇总")?
+                .map_err(|e| e.to_string())?;
+            let mut models = Vec::new();
+            for row in rows {
+                let (key, summary) = row.map_err(|e| e.to_string())?;
+                models.push(Group {
+                    key: key.unwrap_or_default(),
+                    summary,
+                });
+            }
             trend.push(Trend {
                 label: b.label.clone(),
                 start: b.start,
-                summary: self.aggregate(&bucket)?,
+                summary: bucket_summary,
+                models,
             });
         }
         let quota = self

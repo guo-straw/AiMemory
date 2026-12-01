@@ -174,6 +174,7 @@ async fn streams_private_asset_without_forwarding_token_to_download_host() {
     download_asset(
         &format!("{api}/releases/assets/123"),
         4,
+        None,
         &path,
         Some("test-key"),
     )
@@ -195,19 +196,30 @@ async fn incomplete_downloads_leave_the_selected_file_intact_and_retryable() {
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("AiMemory.dmg");
     std::fs::write(&destination, b"old").unwrap();
-    for (response, kind) in [
+    for (response, expected_digest, kind) in [
         (
             "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+            None,
             "access",
         ),
         (
             "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart",
+            None,
             "check",
         ),
-        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbad", "check"),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbad",
+            None,
+            "check",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npart",
+            Some("sha256:a18b869b2e81c0c529552a3c4fa5c92ed08b98a4e146aed778d71d27517f83ac"),
+            "check",
+        ),
     ] {
         let (api, server) = serve_raw(response.as_bytes().to_vec());
-        let error = download_asset(&api, 4, &destination, None)
+        let error = download_asset(&api, 4, expected_digest, &destination, None)
             .await
             .unwrap_err();
         assert_eq!(serde_json::to_value(error).unwrap()["kind"], kind);
@@ -216,7 +228,15 @@ async fn incomplete_downloads_leave_the_selected_file_intact_and_retryable() {
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
     let (api, server) = serve_raw(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfull".to_vec());
-    download_asset(&api, 4, &destination, None).await.unwrap();
+    download_asset(
+        &api,
+        4,
+        Some("sha256:a18b869b2e81c0c529552a3c4fa5c92ed08b98a4e146aed778d71d27517f83ac"),
+        &destination,
+        None,
+    )
+    .await
+    .unwrap();
     server.join().unwrap();
     assert_eq!(std::fs::read(&destination).unwrap(), b"full");
 }

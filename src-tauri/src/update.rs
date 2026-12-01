@@ -1,13 +1,16 @@
 use reqwest::{header::ACCEPT, Client, Response, StatusCode};
+use ring::digest::{Context, SHA256};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
     env::consts::{ARCH, OS},
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 use tokio::io::AsyncWriteExt;
 
 const LATEST_RELEASE: &str = "https://api.github.com/repos/guo-straw/AiMemory/releases/latest";
@@ -20,12 +23,23 @@ struct Release {
     assets: Vec<Installer>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Installer {
     #[serde(rename(serialize = "assetId", deserialize = "id"))]
     asset_id: u64,
     name: String,
     size: u64,
+    #[serde(default, skip_serializing)]
+    digest: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Runtime(Mutex<UpdateSession>);
+
+#[derive(Default)]
+struct UpdateSession {
+    installer: Option<Installer>,
+    downloaded: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,13 +70,19 @@ pub(super) enum UpdateError {
 pub(super) async fn app_update_check(
     token: Option<String>,
     app: AppHandle,
+    runtime: State<'_, Runtime>,
 ) -> Result<UpdateInfo, UpdateError> {
-    check_release(
+    let info = check_release(
         LATEST_RELEASE,
         &app.package_info().version,
         token.as_deref(),
     )
-    .await
+    .await?;
+    *runtime.0.lock().map_err(update_state_error)? = UpdateSession {
+        installer: info.installer.clone(),
+        downloaded: None,
+    };
+    Ok(info)
 }
 
 async fn check_release(
@@ -118,17 +138,65 @@ fn select_installer(
 #[tauri::command]
 pub(super) async fn app_update_download(
     asset_id: u64,
-    expected_size: u64,
     path: PathBuf,
     token: Option<String>,
+    runtime: State<'_, Runtime>,
 ) -> Result<(), UpdateError> {
+    let installer = runtime
+        .0
+        .lock()
+        .map_err(update_state_error)?
+        .installer
+        .clone()
+        .filter(|installer| installer.asset_id == asset_id)
+        .ok_or_else(|| UpdateError::Check("请重新检查更新后下载安装包。".into()))?;
+    let extension = Path::new(&installer.name).extension();
+    if path
+        .extension()
+        .map(|ext| ext.to_ascii_lowercase())
+        .as_deref()
+        != extension
+    {
+        return Err(UpdateError::Check("请保留安装包的文件扩展名。".into()));
+    }
     let endpoint = format!("{RELEASE_ASSETS}/{asset_id}");
-    download_asset(&endpoint, expected_size, &path, token.as_deref()).await
+    download_asset(
+        &endpoint,
+        installer.size,
+        installer.digest.as_deref(),
+        &path,
+        token.as_deref(),
+    )
+    .await?;
+    runtime.0.lock().map_err(update_state_error)?.downloaded = Some(path);
+    Ok(())
+}
+
+#[tauri::command]
+pub(super) async fn app_update_open(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+) -> Result<(), UpdateError> {
+    let path = runtime
+        .0
+        .lock()
+        .map_err(update_state_error)?
+        .downloaded
+        .clone()
+        .ok_or_else(|| UpdateError::Check("请先下载安装包。".into()))?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|error| UpdateError::Check(format!("无法打开安装包：{error}")))
+}
+
+fn update_state_error(error: impl std::fmt::Display) -> UpdateError {
+    UpdateError::Check(format!("无法读取更新状态：{error}"))
 }
 
 async fn download_asset(
     endpoint: &str,
     expected_size: u64,
+    expected_digest: Option<&str>,
     path: &Path,
     token: Option<&str>,
 ) -> Result<(), UpdateError> {
@@ -141,6 +209,7 @@ async fn download_asset(
         .into_parts();
     let mut file = tokio::fs::File::from_std(file);
     let mut received = 0u64;
+    let mut digest = Context::new(&SHA256);
     while let Some(chunk) = response
         .chunk()
         .await
@@ -148,6 +217,20 @@ async fn download_asset(
     {
         file.write_all(&chunk).await.map_err(save_error)?;
         received += chunk.len() as u64;
+        digest.update(&chunk);
+    }
+    if let Some(expected) = expected_digest.and_then(|value| value.strip_prefix("sha256:")) {
+        let actual: String = digest
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if !expected.eq_ignore_ascii_case(&actual) {
+            return Err(UpdateError::Check(
+                "安装包 SHA-256 与发布记录不符，请重新下载。".into(),
+            ));
+        }
     }
     if received != expected_size {
         return Err(UpdateError::Check(format!(

@@ -200,6 +200,29 @@ export interface McpInfo {
 export interface McpHttpStatus {
   running: boolean;
   url: string;
+  error?: string | null;
+}
+
+export type MemoryAccessTool = 'search_memories' | 'list_memory_sections' | 'read_memory';
+
+interface MemoryAccessContent {
+  repository?: string;
+  title?: string;
+  markdown?: string;
+  results?: { id: string; title: string; summary: string }[];
+  sections?: { id: string; title: string }[];
+}
+
+export interface MemoryAccess {
+  id: string;
+  sessionId: string;
+  timestamp: string;
+  server: string;
+  tool: MemoryAccessTool;
+  status: string;
+  arguments: Record<string, unknown> | null;
+  result: { structuredContent?: MemoryAccessContent; content?: unknown[]; isError?: boolean } | null;
+  error: unknown;
 }
 
 export interface AppUpdateResult {

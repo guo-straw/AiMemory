@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import type { MemoryGraph, MemoryInput, MemoryRecord, MemorySummary, Repository, RepositoryInput, Workspace } from './types';
 import type { AppSettings, SettingsInput, ServiceInput, ConnectionTest, ArchiveStatus } from './types';
-import type { SearchRequest, SearchResponse, McpInfo, McpHttpStatus, AppUpdateResult, UpdateInstaller } from './types';
+import type { SearchRequest, SearchResponse, McpInfo, McpHttpStatus, MemoryAccess, AppUpdateResult, UpdateInstaller } from './types';
 
 export function workspaceOpen(path?: string): Promise<Workspace> {
   return invoke('workspace_open', { path: path ?? null });
@@ -116,13 +116,26 @@ export function mcpHttpStop(): Promise<McpHttpStatus> {
   return invoke('mcp_http_stop');
 }
 
+export function memoryAccessHistory(): Promise<MemoryAccess[]> {
+  return invoke('memory_access_history');
+}
+
 export function checkAppUpdate(token: string | null): Promise<AppUpdateResult> {
   return invoke('app_update_check', { token });
 }
 
 export async function downloadAppUpdate(installer: UpdateInstaller, token: string | null): Promise<string | null> {
-  const path = await save({ title: '保存知迹 KnowTrace 安装包', defaultPath: installer.name });
+  const windows = installer.name.endsWith('.exe');
+  const path = await save({
+    title: '保存知迹 KnowTrace 安装包',
+    defaultPath: installer.name,
+    filters: [{ name: windows ? 'Windows 安装程序' : 'macOS 磁盘映像', extensions: [windows ? 'exe' : 'dmg'] }],
+  });
   if (!path) return null;
-  await invoke('app_update_download', { assetId: installer.assetId, expectedSize: installer.size, path, token });
+  await invoke('app_update_download', { assetId: installer.assetId, path, token });
   return path;
+}
+
+export function openAppUpdate(): Promise<void> {
+  return invoke('app_update_open');
 }

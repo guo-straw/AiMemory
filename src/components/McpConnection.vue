@@ -89,7 +89,7 @@ async function copy(text: string, field: HTMLInputElement | undefined, message: 
           </div>
         </div>
       </section>
-      <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+      <p v-if="error || status?.error" class="inline-error" role="alert">{{ error || status?.error }}</p>
 
       <p class="mcp-copy-feedback" role="status" aria-live="polite">{{ copyState }}</p>
     </div>
@@ -99,6 +99,7 @@ async function copy(text: string, field: HTMLInputElement | undefined, message: 
       <dl class="mcp-paths">
         <div><dt>传输协议</dt><dd>Streamable HTTP</dd></div>
         <div><dt>服务范围</dt><dd>仅当前电脑 · 127.0.0.1</dd></div>
+        <div><dt>启动方式</dt><dd>随知迹启动</dd></div>
         <template v-if="info">
           <div><dt>配置目录</dt><dd class="mcp-directory">{{ info.dataDirectory }}</dd></div>
           <div><dt>记忆库</dt><dd class="mcp-directory">{{ info.vaultRoot }}</dd></div>

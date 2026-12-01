@@ -467,6 +467,27 @@ fn both_clients_share_queries_but_never_share_ids_roots_quota_or_issues() {
         let sessions = store.sessions(&f, 0, "tokens").unwrap();
         assert_eq!(result.summary.records, count);
         assert_eq!(result.summary.records, result.trend[0].summary.records);
+        let models = &result.trend[0].models;
+        assert_eq!(models.len() as i64, count);
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.summary.input + model.summary.output)
+                .sum::<i64>(),
+            result.summary.input + result.summary.output
+        );
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.summary.records)
+                .sum::<i64>(),
+            count
+        );
+        assert!(
+            (models.iter().map(|model| model.summary.cost).sum::<f64>() - result.summary.cost)
+                .abs()
+                < 1e-10
+        );
         assert_eq!(result.issue_count, count);
         assert_eq!(records.len() as i64, count);
         assert_eq!(sessions.total, count);

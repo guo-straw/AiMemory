@@ -82,6 +82,7 @@ const sessionRows = [
 const calls = [];
 let nextDirectory = '/chosen/harness';
 let exportPath = '/exports/usage.csv';
+let updateFilename = 'KnowTrace_0.2.8_x64-setup.exe';
 let legacyOverview = false;
 let deferCalendar = false;
 const pendingCalendars = [];
@@ -90,10 +91,11 @@ const summarize = rows => rows.reduce((sum, row) => Object.fromEntries(Object.ke
 function overview(filters) {
   const rows = selectedRows(filters.client, filters.project);
   const summary = summarize(rows);
+  const models = rows.length ? [{ key: 'same-model', summary }] : [];
   const projects = [...new Set(rows.map(row => row.project))].map(key => ({ key, summary: summarize(rows.filter(row => row.project === key)) }));
   return {
-    summary, models: [{ key: 'same-model', summary }], projects, roles: ['main', 'agent'], availableModels: ['same-model'], availableProjects: [...new Set(selectedRows(filters.client).map(row => row.project))],
-    trend: filters.buckets.map((bucket, index) => ({ ...bucket, summary: index ? { ...emptySummary } : summary })),
+    summary, models, projects, roles: ['main', 'agent'], availableModels: ['same-model'], availableProjects: [...new Set(selectedRows(filters.client).map(row => row.project))],
+    trend: filters.buckets.map((bucket, index) => ({ ...bucket, summary: index ? { ...emptySummary } : summary, models: index ? [] : models })),
     quota: filters.client === 'harness' ? null : { at, threadId: 'shared-session', data: { primary: { used_percent: 10, window_minutes: 300, resets_at: null }, secondary: null } },
     issueCount: rows.length, status: { scanning: false, completed: 2, total: 2, lastSyncedAt: at, errors: [] }, preferences: { autoScan: false, intervalSeconds: 10 }, directory: '/legacy/codex',
     ...(legacyOverview ? {} : { directories: { codex: '/configured/codex', harness: '/configured/harness' } }),
@@ -120,7 +122,9 @@ async function invoke(command, args = {}) {
     { model: 'gpt-6.1-sol', provider: 'custom-endpoint', tier: '', input: 2, cached: 0.1, cacheWrite: null, output: 10, source: 'OpenAI 官方参考 · 2026-11-25', custom: false },
   ];
   if (command === 'plugin:dialog|open') return nextDirectory;
-  if (command === 'plugin:dialog|save') return exportPath;
+  if (command === 'plugin:dialog|save') return args.options.title.includes('安装包') ? '/downloads/' + updateFilename : exportPath;
+  if (command === 'app_update_check') return { latestVersion: '0.2.8', status: 'available', installer: { assetId: 12, name: updateFilename, size: 2048 } };
+  if (command === 'app_update_download' || command === 'app_update_open') return;
   if (command === 'mcp_http_status') return { running: false, url: 'http://127.0.0.1:0/mcp' };
   if (command === 'mcp_info') return { dataDirectory: '/data', vaultRoot: '/vault' };
   if (['usage_export', 'usage_open_source', 'usage_prices_save'].includes(command)) return;
@@ -162,6 +166,7 @@ async function source(mounted, value) {
 function closeDrawer() { clickNode([...nodes(body)].find(node => node.tag === 'button' && node.props['aria-label'] === '关闭面板')); }
 const lastCall = command => calls.filter(call => call.command === command).at(-1);
 const { default: SettingsPanel } = await import('../src/components/SettingsPanel.vue');
+const { default: AppUpdate } = await import('../src/components/AppUpdate.vue');
 const { default: ArchiveUsagePage } = await import('../src/components/ArchiveUsagePage.vue');
 const { default: ArchiveSidebarStatus } = await import('../src/components/ArchiveSidebarStatus.vue');
 const { default: UsagePanel } = await import('../src/components/UsagePanel.vue');
@@ -213,6 +218,23 @@ try {
   assert.equal(settings.vnode.component.exposed.dirty.value, false);
   await api.chooseCodexDirectory(); assert.match(lastCall('plugin:dialog|open').args.options.title, /Codex/);
   settings.close();
+
+  const update = mount(AppUpdate, {});
+  for (const [filename, action, guidance] of [
+    ['KnowTrace_0.2.8_x64-setup.exe', '启动安装程序', /沿用原目录升级/],
+    ['KnowTrace_0.2.8_aarch64.dmg', '打开磁盘映像', /选择「替换」/],
+  ]) {
+    updateFilename = filename;
+    clickNode(byId(update.root, 'check-app-update')); await settle();
+    clickNode(byId(update.root, 'download-app-update')); await settle();
+    const installer = byId(update.root, 'open-app-update');
+    assert.equal(text(installer), action);
+    assert.match(text(update.root), guidance);
+    assert.deepEqual(lastCall('app_update_download').args, { assetId: 12, path: '/downloads/' + filename, token: null });
+    clickNode(installer); await settle();
+    assert.deepEqual(lastCall('app_update_open').args, {});
+  }
+  update.close();
 
   const baseTurn = { repository: 'repo', sessionId: 'shared-session', turnId: 'turn-1', completedAt: new Date(at).toISOString(), status: 'saved', memoryCount: 1, chatInputTokens: 10, chatOutputTokens: 5, embeddingInputTokens: 0, chatLatencyMs: null, embeddingLatencyMs: null, error: null, usageIncomplete: false };
   const status = { enabled: true, startedAt: null, scanning: false, processedTurns: 2, writtenMemories: 2, memoryWrites: 2, pendingEmbeddings: 0, failedEmbeddings: 0, failedEmbeddingDetails: [], processingEmbeddings: 0, chatInputTokens: 20, chatOutputTokens: 10, embeddingInputTokens: 0, recentTurns: [{ ...baseTurn, sourceId: 'shared-session:turn-1' }, { ...baseTurn, client: 'harness', sourceId: 'harness:shared-session:turn-1' }], lastError: null, usageIncomplete: false };

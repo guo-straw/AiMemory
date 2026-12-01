@@ -3,7 +3,7 @@ use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
 use serde::Serialize;
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -14,14 +14,29 @@ const ADDRESS: &str = "127.0.0.1:37241";
 pub struct HttpStatus {
     running: bool,
     url: String,
+    error: Option<String>,
 }
 
 #[derive(Default)]
 pub struct HttpRuntime(pub tokio::sync::Mutex<LocalHttpServer>);
 
+impl HttpRuntime {
+    pub async fn start(&self, directory: &Path) -> Result<HttpStatus, String> {
+        self.0
+            .lock()
+            .await
+            .start(Options {
+                data_dir: directory.into(),
+                cwd: directory.into(),
+            })
+            .await
+    }
+}
+
 #[derive(Default)]
 pub struct LocalHttpServer {
     running: Option<RunningHttp>,
+    error: Option<String>,
 }
 
 struct RunningHttp {
@@ -59,6 +74,7 @@ impl LocalHttpServer {
                     .map(|server| server.address.to_string())
                     .unwrap_or_else(|| ADDRESS.into())
             ),
+            error: self.error.clone(),
         })
     }
 
@@ -71,9 +87,14 @@ impl LocalHttpServer {
         if status.running {
             return Ok(status);
         }
-        let listener = TcpListener::bind(address)
-            .await
-            .map_err(|error| format!("无法启动本地 MCP 服务（{address}）：{error}"))?;
+        let listener = match TcpListener::bind(address).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                let error = format!("无法启动本地 MCP 服务（{address}）：{error}");
+                self.error = Some(error.clone());
+                return Err(error);
+            }
+        };
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let cancellation = CancellationToken::new();
         let memory = MemoryServer::new(options);
@@ -96,6 +117,7 @@ impl LocalHttpServer {
             cancellation,
             task,
         });
+        self.error = None;
         self.status().await
     }
 

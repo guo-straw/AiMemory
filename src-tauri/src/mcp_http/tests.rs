@@ -17,6 +17,28 @@ fn options(directory: &Path) -> Options {
     }
 }
 
+#[tokio::test]
+async fn a_failed_start_can_be_seen_in_status_and_retried() {
+    let directory = fixture();
+    let mut server = LocalHttpServer::default();
+    let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = occupied.local_addr().unwrap().to_string();
+    let result = server.start_at(&address, options(directory.path())).await;
+    assert!(result.is_err());
+    let status = server.status().await.unwrap();
+    assert!(!status.running);
+    assert!(status.error.is_some());
+
+    drop(occupied);
+    let status = server
+        .start_at(&address, options(directory.path()))
+        .await
+        .unwrap();
+    assert!(status.running);
+    assert!(status.error.is_none());
+    server.stop().await.unwrap();
+}
+
 fn save_memory(root: &Path, text: &str) -> String {
     let mut vault = Vault::open(root).unwrap();
     let repository = vault

@@ -10,8 +10,9 @@ button {
 }
 :where(.button, .icon-button, .app-select, .primary-nav button, .repository-nav button):active:not(:disabled) { scale: .97; }
 .memory-result:active:not(:disabled) { scale: .99; }
+.sidebar { transition: width var(--motion-overlay) var(--motion-ease); }
 
-.main-shell > :is(.workbench, .editor-page, .settings-page, .archive-usage-page, .star-map, .launch-view),
+.main-shell > :is(.workbench, .editor-page, .settings-page, .archive-usage-page, .memory-access-page, .star-map, .launch-view),
 .settings-page > :is(.settings-content-grid, .settings-embedded, .settings-update),
 .archive-usage-page > :is(.archive-page, .codex-usage) {
   animation: content-fade var(--motion-content) var(--motion-ease);
@@ -63,8 +64,6 @@ button {
 .overlay-enter-active > .modal { animation: content-enter var(--motion-overlay) var(--motion-ease); }
 
 @media (max-width: 700px) {
-  .sidebar { transition: transform var(--motion-overlay) var(--motion-ease), visibility 0s linear var(--motion-overlay); }
-  .sidebar-open .sidebar { transition-delay: 0s; }
   .reader-visible .memory-reader { animation: content-fade var(--motion-content) var(--motion-ease); }
 }
 

@@ -4,25 +4,32 @@
 
 知迹是一款 macOS 和 Windows 桌面应用，帮你找回代码背后的决定。它把 Codex 或 DeepSeek Harness 对话中的结论和原文依据保存为本地 Markdown，按 Git 仓库整理。换一个会话，编码助手也能通过模型上下文协议（MCP）查到这项决定，以及当时为什么这样做。
 
-**v0.2.7 发布亮点**
+**v0.2.8 发布亮点**
 
-- **玻璃拟态外观。** 导航、卡片和弹窗采用磨砂玻璃，正文和表格使用实色底。可选择浅色玻璃拟态或石墨夜色。
-- **短动效。** 页面切换、侧栏与浮层增加过渡，跟随系统的「减少动态效果」设置。
-- **键盘浏览。** 搜索结果支持方向键浏览和 Enter 打开。窄窗口返回列表时保留滚动位置和焦点。
+- **记忆访问。** 按 Codex 会话和操作回看查询参数、知迹返回的记忆内容和原始 MCP 响应。
+- **侧栏和 MCP。** 收起侧栏后仍可用图标导航。知迹启动时会启动本机 MCP 服务。
+- **用量趋势。** 按模型配色堆叠 Tokens、记录数和参考费用。模型分布使用同一配色。
+- **安装与更新。** Windows 安装向导沿用旧版安装目录，提供中英文升级指引。应用内下载完成后可以直接打开安装包。
 
-升级会沿用原来的记忆库、模型配置、主题配置和归档进度。[查看 v0.2.7 发布说明](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.7)
+升级会沿用原来的记忆库、模型配置、主题配置和归档进度。[查看 v0.2.8 发布说明](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.8)
 
-## 下载 v0.2.7
+## 下载 v0.2.8
 
 | 平台 | 安装包 |
 | --- | --- |
-| macOS · Apple 芯片（M 系列） | [下载 ARM64 DMG](https://github.com/guo-straw/AiMemory/releases/download/v0.2.7/KnowTrace_0.2.7_aarch64.dmg) |
-| macOS · Intel | [下载 x64 DMG](https://github.com/guo-straw/AiMemory/releases/download/v0.2.7/KnowTrace_0.2.7_x64.dmg) |
-| Windows · x64 | [下载安装程序](https://github.com/guo-straw/AiMemory/releases/download/v0.2.7/KnowTrace_0.2.7_x64-setup.exe) |
+| macOS · Apple 芯片（M 系列） | [下载 ARM64 DMG](https://github.com/guo-straw/AiMemory/releases/download/v0.2.8/KnowTrace_0.2.8_aarch64.dmg) |
+| macOS · Intel | [下载 x64 DMG](https://github.com/guo-straw/AiMemory/releases/download/v0.2.8/KnowTrace_0.2.8_x64.dmg) |
+| Windows · x64 | [下载安装程序](https://github.com/guo-straw/AiMemory/releases/download/v0.2.8/KnowTrace_0.2.8_x64-setup.exe) |
 
-历史版本 [v0.2.6](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.6) · [v0.2.5](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.5)
+历史版本 [v0.2.7](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.7) · [v0.2.6](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.6) · [v0.2.5](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.5)
 
 macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序未签名。
+
+## 安装与升级
+
+- **Windows**：运行下载的安装程序，沿用原安装目录升级。若旧版安装向导显示安装方式，请选择保留现有安装的选项。若提示程序仍在运行，可从系统托盘的知迹菜单选择「完全退出」，再继续。
+- **macOS**：从菜单栏的知迹菜单选择「完全退出」，打开 DMG，将 KnowTrace 拖到「应用程序」，确认「替换」。
+- **应用内更新**：在「设置与接入 → 应用更新」检查并下载安装包。新版下载完成后可从同一页面启动安装程序或打开磁盘映像。
 
 ## 从一句问题找回原决定
 
@@ -53,7 +60,7 @@ macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序�
 
 ## 会话用量统计（Codex / DeepSeek Harness）
 
-在「归档与用量 → 会话用量」查看本机 Codex 和 DeepSeek Harness 的 Token、缓存命中、每日趋势、使用日历与会话、模型、项目汇总，可筛选全部或单一来源。Codex 扫描数据目录中的 `sessions` 和 `archived_sessions`；Harness 只读其数据根目录（默认 `~/.dsh`，也可选择 `sessions` 子目录）的会话原始记录，支持 V4 分帧 Zstandard 日志。统计独立于自动归档开关；会话详情可以追溯到原始日志及解压后的逻辑行号，打开 Harness 日志时生成本机私有只读查看副本，不改原始记录。筛选结果可导出为带来源标识的 CSV。
+在「归档与用量 → 会话用量」查看本机 Codex 和 DeepSeek Harness 的 Token、缓存命中、每日趋势、使用日历与会话、模型、项目汇总，可筛选全部或单一来源。趋势图按模型配色堆叠 Tokens、记录数或参考费用，模型分布沿用同一配色。Codex 扫描数据目录中的 `sessions` 和 `archived_sessions`；Harness 只读其数据根目录（默认 `~/.dsh`，也可选择 `sessions` 子目录）的会话原始记录，支持 V4 分帧 Zstandard 日志。统计独立于自动归档开关；会话详情可以追溯到原始日志及解压后的逻辑行号，打开 Harness 日志时生成本机私有只读查看副本，不改原始记录。筛选结果可导出为带来源标识的 CSV。
 
 Harness 用量遵循原生会话模型步骤口径：区分普通会话和子代理，剔除 fork 继承消费，保留真正发生的失败与重试用量；输入 Token 为未缓存输入、缓存读取和缓存写入之和。不重复累加同一步骤的累计结算，也不额外叠加推理 Token。压缩、标题生成等辅助请求不在此统计范围内，因此不等同于服务商完整账单。Harness 不伪造 Codex 额度快照。
 
@@ -63,7 +70,8 @@ Harness 用量遵循原生会话模型步骤口径：区分普通会话和子代
 
 1. 打开「设置与接入 → 记忆库与仓库」，选择本地记忆库，接入项目的 Git 远程仓库。回到工作台，点「新增记忆」即可保存第一条决定。
 2. 如需自动归档，在「模型服务」配置聊天服务，再到「自动归档」勾选 Codex 和/或 DeepSeek Harness，选择对应数据目录，启用并保存。归档来源默认仅选 Codex，升级沿用原有设置；Harness 需手动勾选并保存。每个来源从本次启用后的新轮次开始整理，不回扫开启前的历史或正在进行的轮次；新增 Harness 不重置 Codex 已有进度。Harness 只归档有人工输入和最终正文的成功根会话，跳过取消、失败、未完成、继承历史及子代理轮次。配置向量服务后即可使用语义检索。
-3. 要让编码助手读取记忆，在「MCP 接入」点击「启动服务」，把页面显示的地址添加到助手的 MCP 配置，传输方式选 **Streamable HTTP**。默认地址为 `http://127.0.0.1:37241/mcp`。
+3. 知迹启动时会同时启动本地 MCP 服务。要让编码助手读取记忆，在「设置与接入 → MCP 接入」复制连接地址，添加到助手的 MCP 配置，传输方式选 **Streamable HTTP**。默认地址为 `http://127.0.0.1:37241/mcp`。
+4. 在侧栏打开「记忆访问」，可按会话和操作查看本机 Codex 查询了什么，以及知迹当时返回的摘要、章节或正文。
 
 <details>
 <summary>可复制到项目 AGENTS.md 的查询规则</summary>

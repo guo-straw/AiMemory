@@ -9,14 +9,16 @@ const downloadError = ref('');
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { Download, ExternalLink, FolderOpen, RefreshCw } from 'lucide-vue-next';
+import { Download, ExternalLink, FolderOpen, PackageOpen, RefreshCw } from 'lucide-vue-next';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { version } from '../../package.json';
-import { checkAppUpdate, downloadAppUpdate } from '../api';
+import { checkAppUpdate, downloadAppUpdate, openAppUpdate } from '../api';
 import type { AppUpdateResult } from '../types';
 
 const checking = ref(false);
-const busy = computed(() => checking.value || downloading.value);
+const opening = ref(false);
+const busy = computed(() => checking.value || downloading.value || opening.value);
+const windowsInstaller = computed(() => savedPath.value.toLowerCase().endsWith('.exe'));
 const token = ref('');
 let downloadToken: string | null = null;
 const showToken = ref(false);
@@ -82,6 +84,19 @@ async function showFile() {
   }
 }
 
+async function openInstaller() {
+  opening.value = true;
+  openError.value = '';
+  try {
+    await openAppUpdate();
+  } catch (cause) {
+    const failure = cause as { message?: string };
+    openError.value = failure?.message || String(cause);
+  } finally {
+    opening.value = false;
+  }
+}
+
 async function openRelease() {
   openError.value = '';
   try {
@@ -99,12 +114,17 @@ async function openRelease() {
       <dl class="update-version"><dt>当前版本</dt><dd>{{ version }}</dd></dl>
       <div class="update-actions">
         <button v-if="downloading || (result?.installer && !savedPath)" type="button" class="button primary" :disabled="busy" data-testid="download-app-update" @click="download"><RefreshCw v-if="downloading" :size="15" class="spinning" /><Download v-else :size="15" />{{ downloading ? '正在下载…' : '下载安装包' }}</button>
+        <button v-if="savedPath" type="button" class="button primary" :disabled="busy" data-testid="open-app-update" @click="openInstaller"><PackageOpen :size="15" />{{ windowsInstaller ? '启动安装程序' : '打开磁盘映像' }}</button>
         <button v-if="savedPath" type="button" class="button" @click="showFile"><FolderOpen :size="15" />在文件夹中显示</button>
-        <button type="button" :class="result?.installer ? 'button' : 'button primary'" :disabled="busy" data-testid="check-app-update" @click="check"><RefreshCw :size="15" :class="{ spinning: checking }" />{{ checking ? '正在检查…' : '检查更新' }}</button>
+        <button type="button" :class="result?.installer || savedPath ? 'button' : 'button primary'" :disabled="busy" data-testid="check-app-update" @click="check"><RefreshCw :size="15" :class="{ spinning: checking }" />{{ checking ? '正在检查…' : '检查更新' }}</button>
         <button v-if="result?.status === 'available' || error || downloadError" type="button" class="text-button" @click="openRelease"><ExternalLink :size="14" />打开发布页</button>
       </div>
       <div class="update-result" role="status">
-        <p v-if="savedPath" class="path-text">安装包已保存至 {{ savedPath }}</p>
+        <template v-if="savedPath">
+          <p class="path-text">安装包已保存至 {{ savedPath }}</p>
+          <p v-if="windowsInstaller">按安装向导沿用原目录升级。若提示知迹正在运行，请在系统托盘菜单中选择「完全退出」。</p>
+          <p v-else>打开磁盘映像后，请从知迹菜单栏图标选择「完全退出」，再把新版拖到「应用程序」，选择「替换」。</p>
+        </template>
         <template v-else-if="result?.status === 'available'">
           <p>发现新版本 {{ result.latestVersion }}。</p>
           <p v-if="result.installer" class="path-text">{{ result.installer.name }} · {{ (result.installer.size / 1024 / 1024).toFixed(1) }} MiB</p>

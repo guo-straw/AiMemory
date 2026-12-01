@@ -181,6 +181,7 @@ pub struct Trend {
     pub label: String,
     pub start: i64,
     pub summary: Summary,
+    pub models: Vec<Group>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

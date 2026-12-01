@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
-import { Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, Clock3, Database, FileText, FolderOpen, GitBranch, History, Link2, Orbit, PanelLeft, Plus, RefreshCw, Search, Settings2, SquarePen, Trash2, X } from 'lucide-vue-next';
+import { Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, Clock3, Database, FileText, FolderOpen, GitBranch, History, Link2, ListTree, Orbit, PanelLeft, Plus, RefreshCw, Search, Settings2, SquarePen, Trash2, X } from 'lucide-vue-next';
 import { archiveRetry, archiveStatus, chooseWorkspace, memoryGraph, memoryRead, memorySave, memoryAdoptSuggestion, memorySearch, openMemoryFile, repositoryAdd, repositoryDelete, repositoryRename, semanticSearch, settingsGet, settingsSave, workspaceMigrate, workspaceOpen, workspaceRefresh } from './api';
 import type { AppSettings, ArchiveStatus, MemoryGraph, MemoryInput, MemoryRecord, MemorySummary, Repository, SearchHit, SearchResponse, SettingsInput, Workspace } from './types';
 import MarkdownView from './components/MarkdownView.vue';
@@ -13,6 +13,7 @@ import MemoryUpdateLog from './components/MemoryUpdateLog.vue';
 import SettingsPanel from './components/SettingsPanel.vue';
 import ArchiveUsagePage from './components/ArchiveUsagePage.vue';
 import ArchiveSidebarStatus from './components/ArchiveSidebarStatus.vue';
+import MemoryAccessPage from './components/MemoryAccessPage.vue';
 import { getArchiveSidebarState } from './archive-sidebar';
 import { installSmoothWheelScroll } from './smooth-scroll';
 import MemoryStarMap from './components/MemoryStarMap.vue';
@@ -25,7 +26,7 @@ import type { TransferApplyResult } from './transfer';
 import brandMark from '../src-tauri/icons/128x128.png';
 
 const workspace = ref<Workspace | null>(null);
-const view = ref<'workbench' | 'graph' | 'editor' | 'settings' | 'archive'>('workbench');
+const view = ref<'workbench' | 'graph' | 'editor' | 'settings' | 'archive' | 'access'>('workbench');
 const theme = shallowRef<ThemeConfig>({ ...DEFAULT_THEME });
 const savingTheme = ref(false);
 const transferPanel = ref<InstanceType<typeof TransferPanel>>();
@@ -80,6 +81,7 @@ const narrowReader = ref(false);
 const sidebarOpen = ref(false);
 const sidebarCollapsed = ref(false);
 const sidebarToggle = ref<HTMLButtonElement>();
+const sidebarDismiss = ref<HTMLButtonElement>();
 const sidebarMedia = window.matchMedia('(max-width: 700px)');
 const compactSidebar = ref(sidebarMedia.matches);
 const sidebarExpanded = computed(() => compactSidebar.value ? sidebarOpen.value : !sidebarCollapsed.value);
@@ -120,7 +122,7 @@ const relatedMemories = computed(() => selectedMemory.value?.relatedIds.map(id =
 const pageTitle = computed(() => {
   const page = view.value;
   if (page === 'editor') return editingMemory.value ? '编辑记忆' : '新增记忆';
-  return { workbench: '记忆工作台', graph: '记忆星图', settings: '设置与接入', archive: '归档与用量', theme: '主题与外观', transfer: '导入与导出' }[page];
+  return { workbench: '记忆工作台', graph: '记忆星图', settings: '设置与接入', archive: '归档与用量', access: '记忆访问' }[page];
 });
 const pendingVectors = computed(() => allMemories.value.filter(memory =>
   (!activeRepositoryId.value || memory.repositoryId === activeRepositoryId.value) &&
@@ -207,8 +209,10 @@ function discardAndNavigate() {
 }
 
 function toggleSidebar() {
-  if (compactSidebar.value) sidebarOpen.value = !sidebarOpen.value;
-  else sidebarCollapsed.value = !sidebarCollapsed.value;
+  if (compactSidebar.value) {
+    sidebarOpen.value = !sidebarOpen.value;
+    if (sidebarOpen.value) void nextTick(() => sidebarDismiss.value?.focus());
+  } else sidebarCollapsed.value = !sidebarCollapsed.value;
 }
 
 function dismissSidebar() {
@@ -845,40 +849,45 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'sidebar-open': sidebarOpen, 'sidebar-collapsed': sidebarCollapsed }">
+  <div class="app-shell" :class="{ 'sidebar-collapsed': !sidebarExpanded }">
     <Transition name="scrim">
       <button v-if="sidebarOpen" class="sidebar-scrim" aria-label="收起导航" :inert="modalOpen" @click="dismissSidebar" />
     </Transition>
-    <aside id="workspace-sidebar" class="sidebar glass-surface" :inert="!sidebarExpanded || modalOpen">
+    <aside id="workspace-sidebar" class="sidebar glass-surface" :inert="modalOpen">
       <div class="brand">
         <span class="brand-mark">
           <img :src="brandMark" width="33" height="33" alt="" />
         </span>
         <div class="brand-name"><strong>知迹</strong><span>KnowTrace</span></div>
+        <button v-if="sidebarOpen" ref="sidebarDismiss" class="icon-button sidebar-dismiss" aria-label="收起侧栏" @click="dismissSidebar">
+          <PanelLeft :size="17" />
+        </button>
       </div>
       <div class="sidebar-section-label">工作空间</div>
       <nav class="primary-nav" aria-label="工作空间">
-        <button :class="{ active: view === 'workbench' }" :aria-current="view === 'workbench' ? 'page' : undefined" @click="showWorkbench()">
-          <BookOpen :size="18" />记忆工作台</button>
-        <button :class="{ active: view === 'graph' }" :aria-current="view === 'graph' ? 'page' : undefined" :disabled="!workspace" data-testid="star-map-navigation" @click="showStarMap()">
-          <Orbit :size="18" />记忆星图</button>
-        <button :class="{ active: view === 'editor' }" :aria-current="view === 'editor' ? 'page' : undefined" :disabled="!workspace || saving" @click="startEditor()">
-          <SquarePen :size="18" />新增记忆</button>
-        <button :class="{ active: view === 'archive' }" :aria-current="view === 'archive' ? 'page' : undefined" @click="navigate(() => { view = 'archive'; })" data-testid="archive-navigation">
-          <Activity :size="18" />归档与用量</button>
-        <button :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" @click="showSettingsSection('settings')">
-          <Settings2 :size="18" />设置与接入</button>
+        <button aria-label="记忆工作台" :title="sidebarExpanded ? undefined : '记忆工作台'" :class="{ active: view === 'workbench' }" :aria-current="view === 'workbench' ? 'page' : undefined" @click="showWorkbench()">
+          <BookOpen :size="18" /><span>记忆工作台</span></button>
+        <button aria-label="记忆星图" :title="sidebarExpanded ? undefined : '记忆星图'" :class="{ active: view === 'graph' }" :aria-current="view === 'graph' ? 'page' : undefined" :disabled="!workspace" data-testid="star-map-navigation" @click="showStarMap()">
+          <Orbit :size="18" /><span>记忆星图</span></button>
+        <button aria-label="新增记忆" :title="sidebarExpanded ? undefined : '新增记忆'" :class="{ active: view === 'editor' }" :aria-current="view === 'editor' ? 'page' : undefined" :disabled="!workspace || saving" @click="startEditor()">
+          <SquarePen :size="18" /><span>新增记忆</span></button>
+        <button aria-label="记忆访问" :title="sidebarExpanded ? undefined : '记忆访问'" :class="{ active: view === 'access' }" :aria-current="view === 'access' ? 'page' : undefined" @click="navigate(() => { view = 'access'; })" data-testid="memory-access-navigation">
+          <ListTree :size="18" /><span>记忆访问</span></button>
+        <button aria-label="归档与用量" :title="sidebarExpanded ? undefined : '归档与用量'" :class="{ active: view === 'archive' }" :aria-current="view === 'archive' ? 'page' : undefined" @click="navigate(() => { view = 'archive'; })" data-testid="archive-navigation">
+          <Activity :size="18" /><span>归档与用量</span></button>
+        <button aria-label="设置与接入" :title="sidebarExpanded ? undefined : '设置与接入'" :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" @click="showSettingsSection('settings')">
+          <Settings2 :size="18" /><span>设置与接入</span></button>
       </nav>
       <div class="sidebar-divider" />
-      <div class="sidebar-section-label repository-label">Git 仓库<button class="icon-button" title="接入仓库" aria-label="接入仓库" :disabled="!workspace" @click="navigate(() => { repositoryDialog = true; })">
+      <div class="sidebar-section-label repository-label"><span>Git 仓库</span><button class="icon-button" title="接入仓库" aria-label="接入仓库" :disabled="!workspace" @click="navigate(() => { repositoryDialog = true; })">
           <Plus :size="16" />
         </button>
       </div>
       <nav class="repository-nav" aria-label="Git 仓库">
-        <button :class="{ active: activeRepositoryId === null }" @click="showWorkbench(null)">
-          <Database :size="14" />所有仓库<span>{{ totalMemories }}</span>
+        <button aria-label="所有仓库" :title="sidebarExpanded ? undefined : '所有仓库'" :class="{ active: activeRepositoryId === null }" @click="showWorkbench(null)">
+          <Database :size="14" /><span class="repo-name">所有仓库</span><span>{{ totalMemories }}</span>
         </button>
-        <button v-for="(repo, index) in repositories" :key="repo.id" :class="{ active: activeRepositoryId === repo.id }" :title="repo.remote" :data-repository-id="repo.id" aria-haspopup="menu" @click="showWorkbench(repo.id)" @contextmenu.prevent="openRepositoryMenu($event, repo)" @keydown.shift.f10.prevent="openRepositoryMenu($event, repo)">
+        <button v-for="(repo, index) in repositories" :key="repo.id" :class="{ active: activeRepositoryId === repo.id }" :title="sidebarExpanded ? repo.remote : repo.name" :aria-label="repo.name" :data-repository-id="repo.id" aria-haspopup="menu" @click="showWorkbench(repo.id)" @contextmenu.prevent="openRepositoryMenu($event, repo)" @keydown.shift.f10.prevent="openRepositoryMenu($event, repo)">
           <i class="repo-dot" :style="{ background: index < 3 ? `var(--repo-${['a', 'b', 'c'][index]}, ${REPOSITORY_COLORS[index]})` : REPOSITORY_COLORS[index % REPOSITORY_COLORS.length] }" />
           <span class="repo-name">{{ repo.name }}</span>
           <ChevronRight v-if="activeRepositoryId === repo.id" :size="14" />
@@ -887,11 +896,11 @@ onBeforeUnmount(() => {
       </nav>
       <button v-if="!repositories.length && workspace" class="add-repository" @click="repositoryDialog = true">
         <Plus :size="15" />接入第一个仓库</button>
-      <ArchiveSidebarStatus v-if="canUseNative && (workspace || loading)" :state="archiveSidebarState" @navigate="openArchiveDestination" />
+      <ArchiveSidebarStatus v-if="canUseNative && (workspace || loading)" :state="archiveSidebarState" :compact="!sidebarExpanded" @navigate="openArchiveDestination" />
     </aside>
     <main class="main-shell" :inert="modalOpen">
       <header class="topbar glass-surface">
-        <button ref="sidebarToggle" class="icon-button sidebar-toggle" aria-label="切换侧栏" aria-controls="workspace-sidebar" :aria-expanded="sidebarExpanded" @click="toggleSidebar">
+        <button ref="sidebarToggle" class="icon-button sidebar-toggle" aria-label="切换侧栏" :title="sidebarExpanded ? '收起侧栏' : '展开侧栏'" aria-controls="workspace-sidebar" :aria-expanded="sidebarExpanded" @click="toggleSidebar">
           <PanelLeft :size="17" />
         </button>
         <span class="workspace-label">个人空间</span>
@@ -919,7 +928,7 @@ onBeforeUnmount(() => {
         <h1>在桌面端打开记忆工作台</h1>
         <code>pnpm desktop</code>
       </section>
-      <section v-else-if="!workspace && view !== 'archive'" class="launch-view">
+      <section v-else-if="!workspace && view !== 'archive' && view !== 'access'" class="launch-view">
         <span class="welcome-mark">
           <BookOpen :size="34" />
         </span>
@@ -1112,6 +1121,7 @@ onBeforeUnmount(() => {
         </section>
       </div>
       <MemoryEditor v-else-if="view === 'editor'" :key="editorKey" ref="editor" :memory="editingMemory" :repositories="repositories" :active-repository-id="activeRepositoryId" :all-memories="allMemories" :saving="saving" @save="saveMemory" @cancel="showWorkbench()" />
+      <MemoryAccessPage v-else-if="view === 'access'" :codex-directory="appSettings?.codexDirectory" />
       <ArchiveUsagePage v-else-if="view === 'archive'" v-model="archiveTab" :status="archive" :archive-sources="appSettings?.archiveSources" :memories="allMemories" :read-error="archiveReadError" :retrying="retryingArchive" @retry="retryArchive" @open-memory="id => navigate(() => { view = 'workbench'; selectMemory(id); })" @settings="navigate(() => { view = 'settings'; })" />
       <SettingsPanel v-else-if="view === 'settings' && workspace" ref="settingsPanel" :settings="appSettings" :workspace="workspace" :saving="savingSettings" :loading="loading" :transferring="transferPanel?.busy" @save="saveAppSettings" @choose-workspace="selectDirectory" @open-workspace="openDirectory" @refresh="refreshWorkspace" @add-repository="navigate(() => { repositoryDialog = true; })" @repository-menu="openRepositoryMenu">
         <template #theme="{ back }"><ThemePanel embedded :theme="theme" :saving="savingTheme" @change="changeTheme" @back="back" /></template>

@@ -19,7 +19,7 @@ export interface UsageQuota {
 }
 export interface UsageOverview {
   summary: UsageSummary; models: UsageGroup[]; projects: UsageGroup[]; roles: string[]; availableModels: string[]; availableProjects: string[];
-  trend: Array<{ label: string; start: number; summary: UsageSummary }>;
+  trend: Array<{ label: string; start: number; summary: UsageSummary; models: UsageGroup[] }>;
   quota: UsageQuota | null; issueCount: number; status: UsageStatus; preferences: UsagePreferences; directory: string; directories: Record<ClientSource, string>;
 }
 export interface UsageSession {
@@ -67,6 +67,22 @@ export const referenceCost = (s: UsageSummary) => !s.records ? '—' : s.pricedR
 export const roleLabel = (role: string) => ({ main: '主对话', agent: '子代理', system: '系统辅助' }[role] ?? role);
 export const projectLabel = (path: string) => path === '*' ? '多个项目' : path.split(/[\\/]/).filter(Boolean).at(-1) || '未识别项目';
 export const modelLabel = (model: string) => model === '*' ? '多个模型' : model || '未识别模型';
+const modelPalettes = [
+  { match: /^(gpt-|codex|chatgpt|openai|o[1-9])/, colors: ['#268d75', '#4eb694', '#177469', '#80ad53', '#299f9f', '#537b55', '#91cbb1', '#456a7b'] },
+  { match: /^(deepseek|deep-seek)/, colors: ['#4d73e7', '#7096ef', '#3255ad', '#448fbe'] },
+  { match: /^(claude|anthropic)/, colors: ['#c76844', '#e58e68', '#9f4c35', '#ad8247'] },
+  { match: /^(gemini|google)/, colors: ['#7362d4', '#9f73d9', '#54499e', '#6684bc'] },
+  { match: /^(qwen|qwq|tongyi)/, colors: ['#a050a8', '#cb73bf', '#733b80', '#a45282'] },
+];
+const otherModelColors = ['#ad772c', '#7f609c', '#3f8296', '#a45d79', '#79864e', '#6e7ad0'];
+export function modelColor(model: string) {
+  if (!model) return '#788397';
+  const name = model.toLowerCase();
+  const palette = modelPalettes.find(({ match }) => match.test(name.split('/').at(-1) ?? name))?.colors ?? otherModelColors;
+  let hash = 2166136261;
+  for (const char of name) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return palette[(hash >>> 0) % palette.length];
+}
 export const dateTime = (at: number) => new Date(at).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 export const time = (at: number) => new Date(at).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
 export function dateInput(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }

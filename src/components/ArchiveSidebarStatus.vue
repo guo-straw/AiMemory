@@ -5,7 +5,7 @@ import {
 } from 'lucide-vue-next';
 import type { ArchiveSidebarState } from '../archive-sidebar';
 
-defineProps<{ state: ArchiveSidebarState }>();
+defineProps<{ state: ArchiveSidebarState; compact?: boolean }>();
 const emit = defineEmits<{ navigate: [target: 'archive' | 'settings'] }>();
 const icons = {
   radio: Radio, 'scan-line': ScanLine, 'clock-3': Clock3, 'file-text': FileText,
@@ -16,12 +16,13 @@ const destinations = { archive: '查看归档与用量', settings: '打开设置
 </script>
 
 <template>
-  <div class="archive-status">
+  <div class="archive-status" :class="{ compact }">
     <button
       type="button"
       class="status-action"
       :class="state.tone"
       :aria-disabled="state.target === null"
+      :aria-label="compact ? '自动归档 · ' + state.label : undefined"
       :tabindex="state.target === null ? -1 : 0"
       :title="state.target ? state.label + ' · ' + destinations[state.target] : state.label"
       @click="state.target && emit('navigate', state.target)"
@@ -103,4 +104,6 @@ const destinations = { archive: '查看归档与用量', settings: '打开设置
   line-height: 20px;
 }
 .status-chevron { color: var(--faint); }
+.compact .status-action { display: flex; justify-content: center; padding: 0; }
+.compact :is(.status-text, .status-chevron) { display: none; }
 </style>

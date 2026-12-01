@@ -6,7 +6,7 @@ import AppSelect from './AppSelect.vue';
 import UsageDrawer from './UsageDrawer.vue';
 import UsageDetail from './UsageDetail.vue';
 import UsageTrend from './UsageTrend.vue';
-import { cacheRate, clientLabel, compact, dateInput, dateTime, modelLabel, number, projectLabel, referenceCost, roleLabel, time, timeBuckets, totalTokens, usageExport, usageIssues, usageOverview, usagePreferencesSave, usagePricesGet, usagePricesSave, usageScan, usageSessions } from '../usage';
+import { cacheRate, clientLabel, compact, dateInput, dateTime, modelColor, modelLabel, number, projectLabel, referenceCost, roleLabel, time, timeBuckets, totalTokens, usageExport, usageIssues, usageOverview, usagePreferencesSave, usagePricesGet, usagePricesSave, usageScan, usageSessions } from '../usage';
 import type { UsageFilters, UsageGroup, UsageIssue, UsageOverview, UsagePrice, UsageSession, UsageSummary } from '../usage';
 import type { ClientSource } from '../types';
 
@@ -191,7 +191,19 @@ onBeforeUnmount(() => { requestVersion++; panelVersion++; calendarVersion++; cle
       <div class="usage-metrics glass-surface" data-testid="usage-metrics"><div><span>已记录 Tokens</span><strong :title="number(totalTokens(summary))">{{ compact(totalTokens(summary)) }}</strong><small>输入 {{ compact(summary.input) }} · 输出 {{ compact(summary.output) }}</small></div><div><span>缓存命中率</span><strong>{{ cacheRate(summary) }}</strong><small>缓存输入 {{ compact(summary.cached) }}{{ summary.cacheKnownInput < summary.input ? ' · 部分记录' : '' }}</small></div><div><span title="确认新增用量后生成的记录数，不代表 HTTP 请求数">用量记录</span><strong>{{ number(summary.records) }}</strong><small>{{ number(summary.sessions) }} 个会话</small></div><div><span>{{ summary.pricedRecords && summary.pricedRecords < summary.records ? '已知参考费用' : '参考费用' }}</span><strong :class="{ unpriced: !summary.pricedRecords }">{{ referenceCost(summary) }}</strong><small>{{ summary.pricedRecords ? `已定价 ${pricedCoverage}${summary.pricedRecords < summary.records ? ` · ${number(summary.records - summary.pricedRecords)} 条未定价` : ''}` : summary.records ? '暂无匹配价格，可手动补充' : '尚无用量记录' }}</small></div></div>
       <div v-if="appliedFilters.client !== 'harness'" class="usage-quota"><span class="usage-quota-title" :title="data.quota ? `快照 ${dateTime(data.quota.at)}，不受日期筛选影响` : ''"><Clock3 :size="14" />Codex 额度快照</span><template v-if="quotaWindows.length"><div v-for="(window, index) in quotaWindows" :key="index" class="usage-quota-window"><span>{{ quotaName(window.window_minutes) }} · 已用 {{ window.used_percent }}%</span><div class="usage-quota-track"><i :style="{ width: `${Math.min(100, Math.max(0, window.used_percent))}%` }" /></div><small v-if="window.resets_at">{{ window.resets_at * 1000 <= Date.now() ? '等待新快照' : `${dateTime(window.resets_at * 1000)} 重置` }}</small></div><small class="usage-quota-time">{{ time(data.quota!.at) }} 快照</small></template><span v-else class="usage-muted">暂无额度快照</span><button class="text-button usage-official" @click="openUrl('https://chatgpt.com/codex/settings/usage').catch(cause => error = String(cause))">Codex 官方用量 <ExternalLink :size="12" /></button></div>
 
-      <div class="usage-chart-grid"><UsageTrend :trend="data.trend" :summary="summary" :range-text="rangeText" :hourly="range === '1'" /><section class="usage-model-card glass-surface"><header><h2>模型分布</h2><span>{{ compact(totalTokens(summary)) }} Tokens</span></header><div v-if="!data.models.length" class="usage-model-empty">暂无模型用量</div><button v-for="group in data.models.slice(0,5)" :key="group.key" class="usage-model-row" :title="modelLabel(group.key)" @click="model = group.key || unidentified"><span>{{ modelLabel(group.key) }}</span><div><i :style="{ width: `${totalTokens(summary) ? totalTokens(group.summary) / totalTokens(summary) * 100 : 0}%` }" /></div><strong>{{ compact(totalTokens(group.summary)) }}</strong><small>{{ totalTokens(summary) ? (totalTokens(group.summary) / totalTokens(summary) * 100).toFixed(0) : 0 }}%</small></button></section></div>
+      <div class="usage-chart-grid">
+        <UsageTrend :trend="data.trend" :models="data.models" :summary="summary" :range-text="rangeText" :hourly="range === '1'" />
+        <section class="usage-model-card glass-surface">
+          <header><h2>模型分布</h2><span>{{ compact(totalTokens(summary)) }} Tokens</span></header>
+          <div v-if="!data.models.length" class="usage-model-empty">暂无模型用量</div>
+          <button v-for="group in data.models.slice(0, 5)" :key="group.key" class="usage-model-row" :style="{ '--model-color': modelColor(group.key) }" :title="modelLabel(group.key)" @click="model = group.key || unidentified">
+            <span>{{ modelLabel(group.key) }}</span>
+            <div><i :style="{ width: `${totalTokens(summary) ? totalTokens(group.summary) / totalTokens(summary) * 100 : 0}%` }" /></div>
+            <strong>{{ compact(totalTokens(group.summary)) }}</strong>
+            <small>{{ totalTokens(summary) ? (totalTokens(group.summary) / totalTokens(summary) * 100).toFixed(0) : 0 }}%</small>
+          </button>
+        </section>
+      </div>
 
       <section v-if="showCalendar" class="usage-calendar-card glass-surface" :class="{ 'usage-calendar-year': calendarRange === 'year' }" :style="{ '--calendar-weeks': calendarGrid.weeks }">
         <header><h2>使用日历</h2><AppSelect v-model="calendarRange" :options="[{ value: '12', label: '最近 12 周' }, { value: 'year', label: '今年' }]" aria-label="日历范围" /></header>

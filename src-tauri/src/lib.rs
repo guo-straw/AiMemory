@@ -239,11 +239,7 @@ async fn mcp_http_start(
     state: State<'_, AppState>,
     runtime: State<'_, mcp_http::HttpRuntime>,
 ) -> Result<mcp_http::HttpStatus, String> {
-    let options = mcp::Options {
-        data_dir: state.data_directory.clone(),
-        cwd: state.data_directory.clone(),
-    };
-    runtime.0.lock().await.start(options).await
+    runtime.start(&state.data_directory).await
 }
 
 #[tauri::command]
@@ -686,7 +682,11 @@ pub fn run() {
             let data_dir = config::application_data_dir()?;
             fs::create_dir_all(&data_dir)?;
             let settings = SettingsStore::load(&data_dir, codex::default_codex_directory())?;
-            app.manage(mcp_http::HttpRuntime::default());
+            let mcp_runtime = mcp_http::HttpRuntime::default();
+            let _ = tauri::async_runtime::block_on(mcp_runtime.start(&data_dir));
+            app.manage(mcp_runtime);
+            app.manage(Mutex::new(codex::access::History::default()));
+            app.manage(update::Runtime::default());
             app.manage(usage::Runtime::new(&data_dir)?);
             app.manage(AppState {
                 vault: Mutex::new(None),
@@ -738,6 +738,7 @@ pub fn run() {
             usage::usage_export,
             update::app_update_check,
             update::app_update_download,
+            update::app_update_open,
             workspace_open,
             workspace_migrate,
             workspace_refresh,
@@ -751,6 +752,7 @@ pub fn run() {
             mcp_http_status,
             mcp_http_start,
             mcp_http_stop,
+            codex::access::memory_access_history,
             memory_read,
             memory_save,
             memory_adopt_suggestion,
