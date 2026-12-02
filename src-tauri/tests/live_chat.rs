@@ -65,6 +65,7 @@ async fn real_chat_extraction() {
         assistant_text: "已确认，离开导出页时清理轮询计时器。".into(),
         session_path: "/example/session.jsonl".into(),
         code_repositories: Vec::new(),
+        produced_files: Default::default(),
     };
     let topics = [model_api::ArchiveTopic {
         id: "ARC-export".into(),

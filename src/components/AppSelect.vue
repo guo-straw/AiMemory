@@ -7,6 +7,7 @@ const props = withDefaults(defineProps<{
   modelValue: string;
   options: Array<{ value: string; label: string }>;
   disabled?: boolean;
+  matchTriggerWidth?: boolean;
 }>(), { disabled: false });
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
 const attrs = useAttrs();
@@ -37,7 +38,8 @@ function positionMenu() {
   const above = Math.max(0, rect.top - gap - margin);
   const upwards = below < desiredHeight && above > below;
   const height = Math.min(desiredHeight, upwards ? above : below);
-  const width = Math.min(Math.max(rect.width, 160), window.innerWidth - margin * 2);
+  const preferredWidth = props.matchTriggerWidth ? rect.width : Math.max(rect.width, 160);
+  const width = Math.min(preferredWidth, window.innerWidth - margin * 2);
   const left = Math.min(Math.max(margin, rect.left), window.innerWidth - width - margin);
   menuHeight.value = height;
   menuStyle.value = {
@@ -132,10 +134,12 @@ onBeforeUnmount(() => {
     <span class="app-select-label">{{ selectedLabel }}</span><ChevronDown :size="14" aria-hidden="true" />
   </button>
   <Teleport :to="portalTarget">
-    <div v-if="opened" :id="listId" ref="list" class="app-select-list glass-raised" role="listbox" :aria-label="attrs['aria-label'] as string | undefined" :style="menuStyle" :data-color-scheme="menuStyle.colorScheme" :data-testid="listTestId" @scroll="scrollTop = ($event.target as HTMLElement).scrollTop" @keydown="keydown">
+    <div v-if="opened" :id="listId" ref="list" class="app-select-list glass-raised" :class="{ 'match-trigger-width': matchTriggerWidth }" role="listbox" :aria-label="attrs['aria-label'] as string | undefined" :style="menuStyle" :data-color-scheme="menuStyle.colorScheme" :data-testid="listTestId" @scroll="scrollTop = ($event.target as HTMLElement).scrollTop" @keydown="keydown">
       <div class="app-select-spacer" role="presentation" :style="{ height: `${options.length * rowHeight}px` }">
         <button v-for="(option, offset) in visibleOptions" :id="`${listId}-${firstVisible + offset}`" :key="option.value" type="button" role="option" tabindex="-1" class="app-select-option" :class="{ active: firstVisible + offset === activeIndex }" :aria-selected="option.value === modelValue" :aria-posinset="firstVisible + offset + 1" :aria-setsize="options.length" :title="option.label" :style="{ top: `${(firstVisible + offset) * rowHeight}px` }" @pointermove="activeIndex = firstVisible + offset" @click="selectOption(firstVisible + offset)">
-          <span>{{ option.label }}</span><Check v-if="option.value === modelValue" :size="14" aria-hidden="true" />
+          <slot name="option" :option="option">
+            <span>{{ option.label }}</span><Check v-if="option.value === modelValue" :size="14" aria-hidden="true" />
+          </slot>
         </button>
       </div>
     </div>
@@ -154,4 +158,5 @@ onBeforeUnmount(() => {
 .app-select-option > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-select-option > svg { flex-shrink: 0; color: var(--accent-text); }
 .app-select-option.active { background: var(--soft); color: var(--accent-text); }
+.match-trigger-width .app-select-option { justify-content: center; padding-inline: 2px; }
 </style>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { Archive, Check, Clock3, FolderOpen, GitBranch, Plus, RefreshCw } from 'lucide-vue-next';
 import { chooseCodexDirectory, chooseHarnessDirectory } from '../api';
 import { createServiceDraft, serviceInput } from '../model-services';
@@ -14,10 +15,12 @@ const props = defineProps<{
   workspace: Workspace;
   saving: boolean;
   loading: boolean;
+  loadError?: string;
+  refreshError?: string;
   transferring?: boolean;
 }>();
 const emit = defineEmits<{
-  save: [input: SettingsInput];
+  save: [input: SettingsInput, tab: 'models' | 'archive'];
   chooseWorkspace: [];
   openWorkspace: [];
   refresh: [];
@@ -25,6 +28,7 @@ const emit = defineEmits<{
   repositoryMenu: [event: MouseEvent, repository: Repository];
 }>();
 const tab = ref('models');
+const fileCheckError = ref('');
 const tabs = [
   { key: 'general', label: '通用' },
   { key: 'models', label: '模型服务' }, { key: 'library', label: '记忆库与仓库' },
@@ -70,7 +74,7 @@ function submit() {
     archiveSources: [...draft.archiveSources],
     archiveEnabled: draft.archiveEnabled,
     runInBackground: draft.runInBackground,
-  });
+  }, tab.value === 'archive' ? 'archive' : 'models');
 }
 
 async function pickCodexDirectory() {
@@ -93,11 +97,20 @@ async function pickHarnessDirectory() {
   }
 }
 
+async function showWorkspaceDirectory() {
+  fileCheckError.value = '';
+  try {
+    await revealItemInDir(props.workspace.root);
+  } catch (error) {
+    fileCheckError.value = String(error);
+  }
+}
+
 function dateTime(value: string) {
   return new Date(value).toLocaleString('zh-CN', { hour12: false });
 }
 
-defineExpose({ dirty, submit, reset });
+defineExpose({ dirty, submit, reset, chooseTab });
 </script>
 
 <template>
@@ -124,7 +137,8 @@ defineExpose({ dirty, submit, reset });
       <ModelService v-model="draft.chat" kind="chat" :saved="settings.chat" :disabled="saving || loading" />
       <ModelService v-model="draft.embedding" kind="embedding" :saved="settings.embedding" :disabled="saving || loading" />
     </div>
-    <p v-else class="settings-empty">正在读取模型配置…</p>
+    <p v-else-if="tab === 'models' && loadError" class="inline-error" role="alert">{{ loadError }}</p>
+    <p v-else-if="tab === 'models'" class="settings-empty">正在读取模型配置…</p>
 
     <section v-show="tab === 'library'" class="settings-content-grid" data-testid="library-settings">
       <div class="settings-main-panel">
@@ -141,8 +155,19 @@ defineExpose({ dirty, submit, reset });
         <p v-if="!workspace.repositories.length" class="settings-empty">暂无接入的仓库</p>
       </div>
       <aside class="settings-side-panel glass-surface">
-        <h2>本地文件</h2>
-        <button type="button" class="button" :disabled="loading || saving" @click="emit('refresh')"><RefreshCw :size="15" :class="{ spinning: loading }" />刷新记忆库</button>
+        <h2>本地文件检查</h2>
+        <div class="settings-actions file-check-actions">
+          <button type="button" class="button" :disabled="loading || saving" @click="emit('refresh')"><RefreshCw :size="15" :class="{ spinning: loading }" />刷新记忆库</button>
+          <button type="button" class="text-button" @click="showWorkspaceDirectory"><FolderOpen :size="15" />定位记忆库目录</button>
+        </div>
+        <details class="file-check-details">
+          <summary>查看检查详情</summary>
+          <ul v-if="workspace.warnings.length" class="file-check-list">
+            <li v-for="warning in workspace.warnings" :key="warning">{{ warning }}</li>
+          </ul>
+          <p v-else>未发现问题</p>
+        </details>
+        <p v-if="refreshError || fileCheckError" class="inline-error" role="alert">{{ refreshError || fileCheckError }}</p>
       </aside>
     </section>
 
@@ -192,6 +217,11 @@ defineExpose({ dirty, submit, reset });
 .settings-save-placeholder { visibility: hidden; }
 .settings-save .draft-state { position: absolute; top: calc(100% + 6px); right: 0; margin: 0; line-height: 1.4; white-space: nowrap; }
 .settings-tabs > button, .settings-tabs > button.active { font-weight: 500; }
+.file-check-actions { gap: 8px; }
+.file-check-details { margin-top: 12px; color: var(--muted); font-size: var(--font-size-label); }
+.file-check-details summary { cursor: pointer; padding: 6px 0; }
+.file-check-list { margin: 12px 0 0; padding: 0; list-style: none; color: var(--warning); font-size: var(--font-size-label); line-height: 1.65; overflow-wrap: anywhere; }
+.file-check-list li { padding: 8px 0; border-top: 1px solid var(--line); }
 .archive-source-options { margin: 18px 0 0; padding: 0 0 18px; border: 0; border-bottom: 1px solid var(--line); }
 .archive-source-options legend { padding: 0; margin-bottom: 12px; font-size: var(--font-size-body); font-weight: 550; }
 .archive-source-options > div { display: flex; flex-wrap: wrap; gap: 12px 24px; }

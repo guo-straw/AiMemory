@@ -2,9 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ChevronDown, ChevronRight, FileText, Focus, GitBranch, Link2, Maximize2, Minus, Plus, RefreshCw, Search, Settings2, X } from 'lucide-vue-next';
 import type { MemoryGraph, MemoryRecord, Repository } from '../types';
-import { memoryRead } from '../api';
-import { REPOSITORY_COLORS, STAR_MAP_MIN_ZOOM, STAR_MAP_MAX_ZOOM, buildGraphIndex, graphPanelMaxHeight, layoutGraph, scopeGraph } from '../graph';
-import type { GraphLabelDensity, GraphRange } from '../graph';
+import { PRIORITY_LABELS } from '../types';
+import { memoryRead, openAttachment } from '../api';
+import { REPOSITORY_COLORS, STAR_MAP_MIN_ZOOM, STAR_MAP_MAX_ZOOM, buildGraphIndex, graphPanelMaxHeight, graphSearchText, layoutGraph, scopeGraph } from '../graph';
+import type { GraphLabelDensity, GraphNodeFilter, GraphRange } from '../graph';
 import { StarMapRenderer } from '../graph-renderer';
 import { themeTokens } from '../theme';
 import MarkdownView from './MarkdownView.vue';
@@ -16,7 +17,7 @@ const props = withDefaults(defineProps<{
   initialMemoryId?: string | null;
   active?: boolean;
 }>(), { initialMemoryId: null, active: true });
-const emit = defineEmits<{ 'open-memory': [id: string] }>();
+const emit = defineEmits<{ 'open-memory': [id: string]; 'open-attachment': [id: string, version: string | null] }>();
 const canvas = ref<HTMLCanvasElement>();
 const topbar = ref<HTMLElement>();
 const panelMaxHeight = ref(280);
@@ -30,6 +31,8 @@ const range = ref<GraphRange>(0);
 const repositoryId = ref<string | null>(null);
 const settingsOpen = ref(false);
 const showIsolated = ref(true);
+const nodeType = ref<GraphNodeFilter>('all');
+const fileVersionId = ref<string | null>(null);
 const colorByRepository = ref(true);
 const showLinks = ref(true);
 const labelDensity = ref<GraphLabelDensity>('标准');
@@ -65,19 +68,24 @@ const colors = computed(() => {
   return new Map(ordered.map((repo, position) => [repo.id, palette[position % palette.length]]));
 });
 const repositoryById = computed(() => new Map(props.repositories.map(repo => [repo.id, repo])));
-const eligible = computed(() => scopeGraph(index.value, { repositoryId: repositoryId.value, showIsolated: showIsolated.value, range: 0, centerId: null }));
+const eligible = computed(() => scopeGraph(index.value, { repositoryId: repositoryId.value, showIsolated: showIsolated.value, nodeType: nodeType.value, range: 0, centerId: null }));
 const eligibleIds = computed(() => new Set(eligible.value.nodes.map(node => node.id)));
 const effectiveCenter = computed(() => centerId.value && eligibleIds.value.has(centerId.value) ? centerId.value : eligible.value.nodes[0]?.id ?? null);
-const scoped = computed(() => scopeGraph(index.value, { repositoryId: repositoryId.value, showIsolated: showIsolated.value, range: range.value, centerId: effectiveCenter.value }));
+const scoped = computed(() => scopeGraph(index.value, { repositoryId: repositoryId.value, showIsolated: showIsolated.value, nodeType: nodeType.value, range: range.value, centerId: effectiveCenter.value }));
 const visibleIds = computed(() => new Set(scoped.value.nodes.map(node => node.id)));
 const positions = computed(() => layoutGraph(scoped.value));
 const selectedNode = computed(() => selectedId.value ? index.value.byId.get(selectedId.value) : null);
+const memoryCount = computed(() => scoped.value.nodes.filter(node => node.type === 'memory').length);
+const fileCount = computed(() => scoped.value.nodes.length - memoryCount.value);
+const selectedFile = computed(() => selectedNode.value?.type === 'file' ? selectedNode.value : null);
+const selectedFileVersion = computed(() => selectedFile.value?.versions.find(version => version.id === fileVersionId.value));
 const selectedNeighbors = computed(() => [...(index.value.adjacency.get(selectedId.value ?? '') ?? [])].map(id => index.value.byId.get(id)!).sort((a, b) => a.title.localeCompare(b.title)));
 const repositoryOptions = computed(() => [{ value: '', label: '全部仓库' }, ...props.repositories.map(repo => ({ value: repo.id, label: repo.name }))]);
+const nodeTypeOptions = [{ value: 'all', label: '记忆与文件' }, { value: 'memory', label: '仅记忆' }, { value: 'file', label: '仅文件' }];
 const labelOptions = ['低', '标准', '高'].map(value => ({ value, label: value }));
 const allMatches = computed(() => {
   const term = search.value.trim().toLocaleLowerCase();
-  return term ? index.value.nodes.filter(node => `${node.title} ${node.id} ${node.summary} ${node.tags.join(' ')}`.toLocaleLowerCase().includes(term)) : [];
+  return term ? index.value.nodes.filter(node => graphSearchText(node).toLocaleLowerCase().includes(term)) : [];
 });
 const matches = computed(() => allMatches.value.slice(0, 12));
 const showMatches = computed(() => searchOpen.value && !!search.value.trim());
@@ -86,7 +94,7 @@ const legend = computed(() => {
   for (const node of scoped.value.nodes) counts.set(node.repositoryId, (counts.get(node.repositoryId) ?? 0) + 1);
   return [...counts].map(([id, count]) => ({ id, count, name: repositoryById.value.get(id)?.name ?? id, color: colorByRepository.value ? colors.value.get(id) : 'var(--accent)' }));
 });
-const selectionStatus = computed(() => selectedNode.value ? `已选中 ${selectedNode.value.title}，高亮 ${selectedNeighbors.value.length} 条直接关联。` : `${range.value ? '关联视图' : '全景'}，${scoped.value.nodes.length} 条记忆，${scoped.value.edges.length} 对关联。`);
+const selectionStatus = computed(() => selectedNode.value ? `已选中 ${selectedNode.value.title}，高亮 ${selectedNeighbors.value.length} 条直接关联。` : `${range.value ? '关联视图' : '全景'}，${memoryCount.value} 条记忆，${fileCount.value} 个文件，${scoped.value.edges.length} 对关联。`);
 
 function updateScene() {
   renderer?.setScene(scoped.value, positions.value, index.value.degrees, index.value.adjacency);
@@ -103,6 +111,12 @@ function refreshTheme() {
 
 async function loadDetail(id: string) {
   const version = ++detailVersion;
+  if (index.value.byId.get(id)?.type === 'file') {
+    detail.value = null;
+    detailError.value = '';
+    detailLoading.value = false;
+    return;
+  }
   detailLoading.value = true;
   detailError.value = '';
   detail.value = null;
@@ -121,7 +135,13 @@ function selectNode(id: string) {
   if (!node) return;
   if (search.value.trim() && !allMatches.value.some(match => match.id === id)) search.value = '';
   const outsideScope = !visibleIds.value.has(id);
-  if (repositoryId.value && node.repositoryId !== repositoryId.value) repositoryId.value = null;
+  if (repositoryId.value && !eligibleIds.value.has(id)) repositoryId.value = null;
+  if (nodeType.value !== 'all' && nodeType.value !== node.type) nodeType.value = 'all';
+  if (node.type === 'file') {
+    const previous = selectedId.value;
+    const edge = index.value.edges.find(edge => edge.source === previous && edge.target === node.id && edge.attachment);
+    fileVersionId.value = edge?.attachment ? edge.attachment.versionId : node.latestVersionId;
+  }
   if (!eligibleIds.value.has(id)) showIsolated.value = true;
   if (outsideScope) { range.value = 0; centerId.value = null; resetCamera(); }
   else if (range.value) { centerId.value = id; resetCamera(); }
@@ -161,11 +181,18 @@ function showOverview() {
 }
 
 function localizeSelected() {
-  if (repositoryId.value && selectedNode.value?.repositoryId !== repositoryId.value) repositoryId.value = null;
   centerId.value = selectedId.value;
   range.value = 2;
   resetCamera();
   canvas.value?.focus();
+}
+
+async function openSelectedFile(origin = false) {
+  const file = selectedFile.value;
+  if (!file || !origin && !fileVersionId.value) return;
+  detailError.value = '';
+  try { await openAttachment(file.id, origin ? null : fileVersionId.value); }
+  catch (cause) { detailError.value = String(cause); }
 }
 
 function changeRepository(value: string) {
@@ -179,6 +206,7 @@ function changeRepository(value: string) {
 function resetSettings() {
   repositoryId.value = null;
   showIsolated.value = true;
+  nodeType.value = 'all';
   colorByRepository.value = true;
   showLinks.value = true;
   labelDensity.value = '标准';
@@ -338,14 +366,14 @@ onBeforeUnmount(() => {
     <canvas ref="canvas" class="star-canvas" :class="{ dragging, 'node-hovered': hoveredId }" data-testid="star-canvas" :data-range="range" :data-center-id="scoped.centerId" :data-selected-id="selectedId" tabindex="0" aria-label="记忆星图，左键拖动旋转，中键拖动平移，滚轮或加减键缩放，方向键旋转，Home 复位，Escape 关闭详情并返回全景。可通过搜索选择记忆。" aria-describedby="star-map-status" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerCancel" @pointerleave="hoveredId = null" @keydown="canvasKeydown" />
     <div ref="topbar" class="star-topbar">
       <header class="star-heading">
-        <div class="star-heading-line"><h1>记忆星图</h1><p class="star-total"><strong>{{ index.nodes.length.toLocaleString() }}</strong> 记忆<span>·</span><strong>{{ index.edges.length.toLocaleString() }}</strong> 关联</p></div>
-        <div class="star-legend glass-surface" aria-label="仓库图例"><span v-for="repo in legend" :key="repo.id" :title="repo.name"><i class="star-dot" :style="{ background: repo.color }" /><span class="star-repository-name">{{ repo.name }}</span><small>{{ repo.count.toLocaleString() }}</small></span></div>
+        <div class="star-heading-line"><h1>记忆星图</h1><p class="star-total"><strong>{{ memoryCount.toLocaleString() }}</strong> 记忆<span>·</span><strong>{{ fileCount.toLocaleString() }}</strong> 文件<span>·</span><strong>{{ scoped.edges.length.toLocaleString() }}</strong> 关联</p></div>
+        <div class="star-legend glass-surface" aria-label="图例"><span><i class="star-dot" />记忆</span><span><i class="star-dot star-diamond" />文件</span><span v-for="repo in legend" :key="repo.id" :title="repo.name"><i class="star-dot" :style="{ background: repo.color }" /><span class="star-repository-name">{{ repo.name }}</span><small>{{ repo.count.toLocaleString() }}</small></span></div>
         <div v-if="range > 0" class="star-context glass-surface"><button class="text-button" @click="showOverview"><Maximize2 :size="14" />返回全景</button><span>当前记忆及直接关联</span></div>
       </header>
       <div class="star-tools">
         <div class="star-search" @focusout="event => { if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) searchOpen = false; }">
           <Search :size="17" aria-hidden="true" />
-          <input ref="searchField" v-model="search" type="search" role="combobox" aria-autocomplete="list" aria-controls="star-search-results" :aria-expanded="showMatches" :aria-activedescendant="searchMatchIndex >= 0 && showMatches ? `star-match-${searchMatchIndex}` : undefined" aria-label="搜索记忆标题、ID、摘要或标签" placeholder="搜索记忆" autocomplete="off" data-testid="star-search" @focus="searchOpen = true" @keydown="searchKeydown" />
+          <input ref="searchField" v-model="search" type="search" role="combobox" aria-autocomplete="list" aria-controls="star-search-results" :aria-expanded="showMatches" :aria-activedescendant="searchMatchIndex >= 0 && showMatches ? `star-match-${searchMatchIndex}` : undefined" aria-label="搜索记忆和文件" placeholder="搜索记忆和文件" autocomplete="off" data-testid="star-search" @focus="searchOpen = true" @keydown="searchKeydown" />
           <span v-if="search.trim()" class="star-search-count" data-testid="star-search-count" aria-live="polite">{{ allMatches.length }}</span>
           <button v-if="search" type="button" class="icon-button star-search-clear" aria-label="清空星图搜索" data-testid="star-search-clear" @click="clearSearch"><X :size="14" /></button>
           <div v-if="showMatches" id="star-search-results" class="star-matches glass-raised" role="listbox" aria-label="匹配的记忆">
@@ -360,29 +388,48 @@ onBeforeUnmount(() => {
 
     <aside v-if="settingsOpen" id="star-settings" class="star-panel star-settings glass-raised" aria-label="图谱设置" data-testid="star-settings" @wheel.stop>
       <div class="star-panel-heading"><h2>图谱设置</h2><button class="icon-button" aria-label="关闭图谱设置" @click="settingsOpen = false; settingsButton?.focus()"><X :size="17" /></button></div>
-      <section class="star-setting-section"><h3>筛选</h3><div class="star-option"><span>仓库范围</span><AppSelect :model-value="repositoryId ?? ''" :options="repositoryOptions" aria-label="筛选仓库" data-testid="star-repository-filter" @update:model-value="changeRepository" /></div><label class="star-option"><span>显示孤立记忆</span><input v-model="showIsolated" type="checkbox" role="switch" data-testid="star-isolated" /></label></section>
+      <section class="star-setting-section"><h3>筛选</h3><div class="star-option"><span>节点类型</span><AppSelect :model-value="nodeType" :options="nodeTypeOptions" aria-label="节点类型" @update:model-value="nodeType = $event as GraphNodeFilter" /></div><div class="star-option"><span>仓库范围</span><AppSelect :model-value="repositoryId ?? ''" :options="repositoryOptions" aria-label="筛选仓库" data-testid="star-repository-filter" @update:model-value="changeRepository" /></div><label class="star-option"><span>显示孤立记忆</span><input v-model="showIsolated" type="checkbox" role="switch" data-testid="star-isolated" /></label></section>
       <section class="star-setting-section"><h3>分组</h3><label class="star-option"><span>按仓库着色</span><span class="star-color-toggle"><i v-for="color in [...colors.values()].slice(0, 4)" :key="color" :style="{ background: color }" /><input v-model="colorByRepository" type="checkbox" role="switch" /></span></label></section>
       <section class="star-setting-section"><h3>显示</h3><label class="star-option"><span>关系线</span><input v-model="showLinks" type="checkbox" role="switch" data-testid="star-show-links" /></label><div class="star-option"><span>标签密度</span><AppSelect :model-value="labelDensity" :options="labelOptions" aria-label="标签密度" @update:model-value="value => { labelDensity = value as GraphLabelDensity; }" /></div><label class="star-slider"><span>节点大小</span><output>{{ nodeSize }}%</output><input v-model.number="nodeSize" type="range" min="50" max="180" step="10" aria-label="节点大小" /></label><label class="star-slider" :class="{ disabled: !showLinks }"><span>连线粗细</span><output>{{ lineWidth }}%</output><input v-model.number="lineWidth" type="range" min="50" max="180" step="10" :disabled="!showLinks" aria-label="连线粗细" /></label></section>
       <footer><button class="text-button" @click="resetSettings"><RefreshCw :size="15" />恢复默认</button></footer>
     </aside>
 
-    <aside v-else-if="selectedNode" ref="detailPanel" class="star-panel star-detail glass-raised" aria-label="所选记忆" data-testid="star-detail" @wheel.stop>
-      <div class="star-panel-heading"><span class="star-selected-chip">记忆原文</span><button class="icon-button" aria-label="关闭节点详情" title="关闭详情，返回全景" @click="showOverview"><X :size="17" /></button></div>
+    <aside v-else-if="selectedNode" ref="detailPanel" class="star-panel star-detail glass-raised"  :aria-label="selectedFile ? '所选文件' : '所选记忆'" data-testid="star-detail" @wheel.stop>
+      <div class="star-panel-heading"><span class="star-selected-chip">{{ selectedFile ? '关联文件' : '记忆原文' }}</span><button class="icon-button" aria-label="关闭节点详情" title="关闭详情，返回全景" @click="showOverview"><X :size="17" /></button></div>
       <h2>{{ selectedNode.title }}</h2>
       <div class="star-detail-meta"><span class="star-dot" :style="{ background: colorByRepository ? colors.get(selectedNode.repositoryId) : 'var(--accent)' }" /><span>{{ selectedNode.id }}</span><span>·</span><span>{{ repositoryById.get(selectedNode.repositoryId)?.name ?? selectedNode.repositoryId }}</span></div>
+      <template v-if="selectedFile">
+        <p class="star-source file-graph-path">{{ selectedFile.originalPath }}</p>
+        <div v-if="selectedFile.versions.length" class="star-option">
+          <span>备份版本</span>
+          <AppSelect :model-value="fileVersionId ?? ''" :options="[...selectedFile.versions].reverse().map(version => ({ value: version.id, label: new Date(version.capturedAt).toLocaleString('zh-CN', { hour12: false }) + ' · ' + version.id.slice(0, 8) }))" aria-label="备份版本" @update:model-value="fileVersionId = $event" />
+        </div>
+        <p v-else class="star-source">还没有可用备份</p>
+        <p v-if="selectedFileVersion" class="star-source">{{ selectedFileVersion.size.toLocaleString() }} 字节</p>
+        <p v-if="detailError" class="star-read-error" role="alert">{{ detailError }}</p>
+      </template>
+      <template v-else-if="selectedNode.type === 'memory'">
+      <p class="star-source">优先级 · {{ PRIORITY_LABELS[selectedNode.priority ?? 'normal'] }}</p>
       <p v-if="!detail" class="star-summary">{{ selectedNode.summary }}</p>
       <p v-if="detailLoading" class="star-read-status" role="status">正在读取本地 Markdown…</p>
       <p v-else-if="detailError" class="star-read-error" role="alert">{{ detailError }}</p>
       <div v-else-if="detail" class="star-body"><MarkdownView :markdown="detail.markdown" :title="selectedNode.title" /><p v-if="detail.source" class="star-source">来源 · {{ detail.source }}</p></div>
-      <div class="star-detail-actions"><button class="button" @click="emit('open-memory', selectedNode.id)"><FileText :size="15" />查看完整记忆</button><button v-if="!range" class="button" @click="localizeSelected"><Focus :size="15" />只看关联</button><button v-else class="button" @click="showOverview"><Maximize2 :size="15" />返回全景</button></div>
+      </template>
+      <div class="star-detail-actions">
+        <template v-if="selectedFile">
+          <button class="button" :disabled="!fileVersionId" @click="openSelectedFile()">打开备份</button>
+          <button class="button" @click="openSelectedFile(true)">打开原文件</button>
+          <button class="button" @click="emit('open-attachment', selectedFile.id, fileVersionId)">管理文件</button>
+        </template>
+        <button v-else class="button" @click="emit('open-memory', selectedNode.id)"><FileText :size="15" />查看完整记忆</button><button v-if="!range" class="button" @click="localizeSelected"><Focus :size="15" />只看关联</button><button v-else class="button" @click="showOverview"><Maximize2 :size="15" />返回全景</button></div>
       <div class="star-related-heading"><Link2 :size="17" /><h3>直接关联</h3><span>{{ selectedNeighbors.length }} 条</span></div>
-      <div class="star-neighbors"><button v-for="neighbor in selectedNeighbors" :key="neighbor.id" class="star-neighbor" :data-memory-id="neighbor.id" @click="selectNode(neighbor.id)"><span class="star-dot" :style="{ background: colorByRepository ? colors.get(neighbor.repositoryId) : 'var(--accent)' }" /><span><strong>{{ neighbor.title }}</strong><small>{{ neighbor.id }} · {{ repositoryById.get(neighbor.repositoryId)?.name ?? neighbor.repositoryId }}</small></span><ChevronRight :size="15" /></button><p v-if="!selectedNeighbors.length">这条记忆尚未建立关联。</p></div>
+      <div class="star-neighbors"><button v-for="neighbor in selectedNeighbors" :key="neighbor.id" class="star-neighbor" :data-memory-id="neighbor.id" @click="selectNode(neighbor.id)"><span class="star-dot" :style="{ background: colorByRepository ? colors.get(neighbor.repositoryId) : 'var(--accent)' }" /><span><strong>{{ neighbor.title }}</strong><small>{{ neighbor.id }} · {{ repositoryById.get(neighbor.repositoryId)?.name ?? neighbor.repositoryId }}</small></span><ChevronRight :size="15" /></button><p v-if="!selectedNeighbors.length">尚未建立关联。</p></div>
     </aside>
 
     <div v-if="!graph.nodes.length" class="star-empty"><GitBranch :size="32" /><h2>还没有可显示的记忆</h2></div>
-    <div v-else-if="!scoped.nodes.length" class="star-empty"><Focus :size="30" /><h2>当前范围没有记忆</h2></div>
+    <div v-else-if="!scoped.nodes.length" class="star-empty"><Focus :size="30" /><h2>当前范围没有节点</h2></div>
     <div class="star-camera glass-surface"><button class="icon-button" aria-label="缩小星图" :disabled="zoom <= STAR_MAP_MIN_ZOOM * 100" @click="adjustZoom(1 / 1.2)"><Minus :size="17" /></button><output aria-label="缩放比例">{{ zoom }}%</output><button class="icon-button" aria-label="放大星图" :disabled="zoom >= STAR_MAP_MAX_ZOOM * 100" @click="adjustZoom(1.2)"><Plus :size="17" /></button><span /><button class="icon-button" aria-label="重置星图视角" title="重置视角" @click="resetCamera"><Maximize2 :size="17" /></button></div>
-    <footer class="star-footer glass-surface"><div id="star-map-status" class="star-count" role="status" aria-live="polite" data-testid="star-range-status"><strong>{{ range ? '关联视图' : '全景' }}</strong><span>{{ scoped.nodes.length.toLocaleString() }} 记忆 · {{ scoped.edges.length.toLocaleString() }} 关联</span></div><span class="star-gesture">左键旋转 · 中键平移 · 滚轮缩放 · 点击阅读</span><span class="star-token">本地浏览</span></footer>
+    <footer class="star-footer glass-surface"><div id="star-map-status" class="star-count" role="status" aria-live="polite" data-testid="star-range-status"><strong>{{ range ? '关联视图' : '全景' }}</strong><span>{{ memoryCount.toLocaleString() }} 记忆 · {{ fileCount.toLocaleString() }} 文件 · {{ scoped.edges.length.toLocaleString() }} 关联</span></div><span class="star-gesture">左键旋转 · 中键平移 · 滚轮缩放 · 点击阅读</span><span class="star-token">本地浏览</span></footer>
     <span class="star-sr" aria-live="polite">{{ selectionStatus }}</span>
   </section>
 </template>
@@ -433,6 +480,9 @@ onBeforeUnmount(() => {
 .star-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .star-panel-heading .icon-button { width: 27px; height: 27px; background: #15243a; }
 .star-panel-heading h2 { font-size: 15px; font-weight: 550; }
+.star-legend .star-dot { background: currentColor; }
+.star-diamond { border-radius: 0 !important; transform: rotate(45deg); }
+.file-graph-path { overflow-wrap: anywhere; }
 .star-selected-chip { color: var(--accent-text); background: var(--soft); border: 1px solid var(--accent-line); border-radius: var(--radius-pill); padding: 4px 7px; font-size: 10px; font-weight: 500; }
 .star-detail { padding: 14px 16px; }
 .star-detail > h2 { font-size: 18px; font-weight: 600; line-height: 1.5; margin: 17px 0 11px; letter-spacing: -.2px; overflow-wrap: anywhere; }

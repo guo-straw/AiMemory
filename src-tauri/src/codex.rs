@@ -25,9 +25,26 @@ pub struct CodexTurn {
     pub session_path: String,
     #[serde(default)]
     pub code_repositories: Vec<crate::code_context::CodeRepository>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub produced_files: BTreeSet<PathBuf>,
 }
 
 impl CodexTurn {
+    pub fn file_candidates(&self) -> Vec<String> {
+        let mut paths = self.produced_files.clone();
+        for text in [&self.user_text, &self.assistant_text] {
+            crate::code_context::collect_paths(text, &self.cwd, &mut paths);
+        }
+        paths
+            .into_iter()
+            .filter(|path| path.is_absolute() && path.is_file())
+            .filter_map(|path| path.canonicalize().ok())
+            .map(|path| path.display().to_string())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     pub fn repositories(&self) -> Vec<crate::code_context::CodeRepository> {
         let mut repositories = self.code_repositories.clone();
         if let Some(remote) = self
@@ -78,6 +95,8 @@ struct PendingTurn {
     final_text: Option<String>,
     #[serde(default)]
     code_paths: BTreeSet<PathBuf>,
+    #[serde(default)]
+    produced_files: BTreeSet<PathBuf>,
 }
 
 pub struct RolloutBatch {
@@ -262,6 +281,7 @@ fn process_event(
                     user_event_text: None,
                     final_text: None,
                     code_paths: BTreeSet::new(),
+                    produced_files: BTreeSet::new(),
                 });
             }
             "turn_aborted" => {
@@ -337,6 +357,7 @@ fn process_event(
                     assistant_text,
                     session_path: path.display().to_string(),
                     code_repositories,
+                    produced_files: active.produced_files,
                 });
             }
             _ => {}
@@ -361,6 +382,12 @@ fn process_event(
             .or_else(|| payload["input"].as_str())
             .unwrap_or_default();
         crate::code_context::collect_tool_paths(input, &active.cwd, &mut active.code_paths);
+        crate::code_context::collect_written_paths(
+            payload["name"].as_str().unwrap_or_default(),
+            input,
+            &active.cwd,
+            &mut active.produced_files,
+        );
     } else if event_type == "response_item" && payload["type"].as_str() == Some("message") {
         let active = cursor.active.as_mut()?;
         let text = message_text(payload);

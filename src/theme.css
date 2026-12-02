@@ -81,13 +81,10 @@ html[data-theme] .editor-columns textarea { background: var(--bg); color: var(--
 html[data-theme] .toggle-label input { background: var(--line); border-color: var(--line); }
 html[data-theme] .toggle-label input:checked { background: var(--accent); border-color: var(--accent); }
 html[data-theme] .toggle-label input::after { background: var(--bg); }
-html[data-theme] .inline-error, html[data-theme] .result-index-state.failed,
+html[data-theme] .result-index-state.failed,
 html[data-theme] .archive-turn-status.failed, html[data-theme] .archive-log .turn-error-row td { color: var(--danger); }
-html[data-theme] .error-banner, html[data-theme] .archive-error, html[data-theme] .memory-index-banner.failed { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }
-html[data-theme] .warnings-banner, html[data-theme] .search-error, html[data-theme] .memory-index-banner { color: var(--warning); background: var(--warning-soft); border-color: var(--warning-line); }
-html[data-theme] .search-error h2, html[data-theme] .search-error p,
-html[data-theme] .result-index-state, html[data-theme] .index-queue-button,
+html[data-theme] .result-index-state,
 html[data-theme] .archive-turn-status.extracting, html[data-theme] .archive-turn-status.pending { color: var(--warning); }
-html[data-theme] .connection-result, html[data-theme] .archive-turn-status.saved { color: var(--success); }
+html[data-theme] .archive-turn-status.saved { color: var(--success); }
 html[data-theme] .search-field:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 9%, transparent); }
 

@@ -26,7 +26,7 @@ button {
 .memory-result::before {
   transition: scale var(--motion-content) var(--motion-ease), opacity var(--motion-quick);
 }
-.memory-result:not(.selected)::before { opacity: 0; scale: 1 .55; }
+.memory-result:not(.selected, [data-priority])::before { opacity: 0; scale: 1 .55; }
 :is(.settings-tabs, .usage-tabs) > button.active::after {
   animation: tab-indicator var(--motion-content) var(--motion-ease);
 }
@@ -50,16 +50,15 @@ button {
 }
 .memory-log-dialog[open] { animation-name: content-enter; }
 
-.scrim-enter-active, .overlay-enter-active, .notice-enter-active, .popover-enter-active {
+.scrim-enter-active, .overlay-enter-active, .popover-enter-active {
   transition: opacity var(--motion-overlay) var(--motion-ease), translate var(--motion-overlay) var(--motion-ease);
 }
-.scrim-leave-active, .overlay-leave-active, .notice-leave-active, .popover-leave-active {
+.scrim-leave-active, .overlay-leave-active, .popover-leave-active {
   pointer-events: none;
   transition: opacity var(--motion-quick) ease-out, translate var(--motion-quick) ease-out;
 }
 .scrim-enter-from, .scrim-leave-to, .overlay-enter-from, .overlay-leave-to,
-.notice-enter-from, .notice-leave-to, .popover-enter-from, .popover-leave-to { opacity: 0; }
-.notice-enter-from, .notice-leave-to { translate: 0 8px; }
+.popover-enter-from, .popover-leave-to { opacity: 0; }
 .popover-enter-from, .popover-leave-to { translate: 0 4px; }
 .overlay-enter-active > .modal { animation: content-enter var(--motion-overlay) var(--motion-ease); }
 

@@ -1,8 +1,8 @@
-import type { MemoryGraphEdge, MemorySummary } from './types';
-import { graphLabelVisibility, graphPanelMaxHeight, STAR_MAP_MAX_ZOOM, STAR_MAP_MIN_ZOOM } from './graph';
-import type { GraphScope, GraphPoint, GraphLabelDensity } from './graph';
+import type { MemoryGraphEdge } from './types';
+import { graphLabelVisibility, graphSearchText, graphPanelMaxHeight, STAR_MAP_MAX_ZOOM, STAR_MAP_MIN_ZOOM } from './graph';
+import type { GraphNode, GraphScope, GraphPoint, GraphLabelDensity } from './graph';
 
-interface SceneNode extends MemorySummary { position: GraphPoint; degree: number; freshness: number }
+type SceneNode = GraphNode & { position: GraphPoint; degree: number; freshness: number };
 interface ProjectedNode { node: SceneNode; x: number; y: number; depth: number; radius: number; color: string; alpha: number; focused: boolean; matched: boolean }
 interface LabelBox { id: string; x: number; y: number; width: number; height: number }
 export interface StarAppearance {
@@ -88,7 +88,8 @@ export class StarMapRenderer {
     }
     for (let index = this.projected.length - 1; index >= 0; index--) {
       const point = this.projected[index];
-      const distance = Math.hypot(point.x - x, point.y - y);
+      const dx = point.x - x, dy = point.y - y;
+      const distance = point.node.type === 'file' ? Math.abs(dx) + Math.abs(dy) : Math.hypot(dx, dy);
       if (distance <= Math.max(9, point.radius + 4)) return point.node.id;
     }
     return null;
@@ -157,7 +158,7 @@ export class StarMapRenderer {
       const y = node.position.y * cp - z * sp, depth = z * cp + node.position.y * sp;
       const perspective = 3.5 / (3.5 - depth * .65);
       const focused = node.id === emphasis || neighbors.has(node.id);
-      const matched = !term || `${node.title} ${node.id} ${node.summary} ${node.tags.join(' ')}`.toLocaleLowerCase().includes(term);
+      const matched = !term || graphSearchText(node).toLocaleLowerCase().includes(term);
       const radius = Math.min(11, 2.8 + Math.sqrt(node.degree) * .95 + (node.id === this.anchorId ? 3.2 : 0)) * perspective * Math.sqrt(this.zoom) * this.appearance.nodeSize / 100;
       return { node, x: centerX + x * scale * perspective, y: centerY + y * scale * perspective, depth, radius,
         color: this.appearance.colorByRepository ? this.appearance.colors.get(node.repositoryId) ?? this.palette.accent : this.palette.accent,
@@ -174,9 +175,10 @@ export class StarMapRenderer {
 
   private drawLinks(byId: Map<string, ProjectedNode>, emphasis: string | null) {
     const ctx = this.context;
-    for (const focused of [false, true]) for (const crossRepository of [false, true]) {
+    for (const attached of [false, true]) for (const focused of [false, true]) for (const crossRepository of [false, true]) {
       ctx.beginPath();
       for (const edge of this.edges) {
+        if (Boolean(edge.attachment) !== attached) continue;
         const from = byId.get(edge.source)!, to = byId.get(edge.target)!;
         if ((edge.source === emphasis || edge.target === emphasis) !== focused || (from.node.repositoryId !== to.node.repositoryId) !== crossRepository) continue;
         if (this.appearance.searchQuery.trim() && !from.matched && !to.matched) continue;
@@ -184,8 +186,10 @@ export class StarMapRenderer {
       }
       ctx.strokeStyle = crossRepository ? '#d2a46f' : focused ? this.palette.accent : this.palette.line;
       ctx.lineWidth = (focused ? 1.5 : .65) * this.appearance.lineWidth / 100;
+      ctx.setLineDash(attached ? [4, 3] : []);
       ctx.globalAlpha = focused ? .9 : emphasis ? .035 : .21; ctx.stroke();
     }
+    ctx.setLineDash([]);
     ctx.globalAlpha = 1;
   }
 
@@ -196,8 +200,23 @@ export class StarMapRenderer {
       const selected = point.node.id === emphasis;
       const size = point.radius * (selected ? 9 : 6.5);
       ctx.globalAlpha = point.alpha;
-      ctx.drawImage(this.starSprite(point.color), point.x - size / 2, point.y - size / 2, size, size);
-      if (selected) {
+      if (point.node.type === 'file') {
+        const radius = point.radius * 1.35;
+        ctx.beginPath();
+        ctx.moveTo(point.x, point.y - radius);
+        ctx.lineTo(point.x + radius, point.y);
+        ctx.lineTo(point.x, point.y + radius);
+        ctx.lineTo(point.x - radius, point.y);
+        ctx.closePath();
+        ctx.fillStyle = point.color;
+        ctx.fill();
+        ctx.strokeStyle = this.palette.foreground;
+        ctx.lineWidth = selected ? 1.3 : .7;
+        ctx.stroke();
+      } else {
+        ctx.drawImage(this.starSprite(point.color), point.x - size / 2, point.y - size / 2, size, size);
+      }
+      if (selected && point.node.type === 'memory') {
         ctx.strokeStyle = point.color; ctx.lineWidth = .8; ctx.globalAlpha = .65;
         ctx.beginPath(); ctx.arc(point.x, point.y, point.radius * 2, 0, Math.PI * 2); ctx.stroke();
       }

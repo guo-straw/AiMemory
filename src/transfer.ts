@@ -38,6 +38,8 @@ export interface ImportPreview {
   addedMemories: number;
   existingMemories: number;
   newLinks: number;
+  fileCount: number;
+  fileVersionCount: number;
   invalidLinks: number;
   changedCount: number;
   hasTheme: boolean;
@@ -56,7 +58,8 @@ export interface TransferApplyResult {
 }
 
 const names = { memories: '记忆', config: '配置', theme: '主题' };
-const filenames = { memories: 'knowtrace-memories.json', config: 'knowtrace-config.json', theme: 'knowtrace-theme.json' };
+const filenames = { memories: 'knowtrace-memories.zip', config: 'knowtrace-config.json', theme: 'knowtrace-theme.json' };
+const zipFilter = { name: 'KnowTrace ZIP', extensions: ['zip'] };
 const filters = [{ name: 'KnowTrace JSON', extensions: ['json'] }];
 
 export function transferPreview(kind: TransferKind, path: string): Promise<ImportPreview> {
@@ -72,12 +75,12 @@ export function transferDiscard(token: string): Promise<void> {
 }
 
 export async function exportTransfer(kind: 'memories' | 'config'): Promise<string | null> {
-  const path = await save({ title: `导出${names[kind]}`, defaultPath: filenames[kind], filters });
+  const path = await save({ title: `导出${names[kind]}`, defaultPath: filenames[kind], filters: kind === 'memories' ? [zipFilter] : filters });
   return path ? invoke('transfer_export', { kind, path }) : null;
 }
 
 export async function chooseImport(kind: 'memories' | 'config'): Promise<ImportPreview | null> {
-  const path = await open({ title: `选择知迹${names[kind]}包`, multiple: false, directory: false, filters });
+  const path = await open({ title: `选择知迹${names[kind]}包`, multiple: false, directory: false, filters: kind === 'memories' ? [zipFilter, ...filters] : filters });
   return path ? transferPreview(kind, path) : null;
 }
 

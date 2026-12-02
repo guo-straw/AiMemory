@@ -3,9 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
-import { Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, Clock3, Database, FileText, FolderOpen, GitBranch, History, Link2, ListTree, Orbit, PanelLeft, Plus, RefreshCw, Search, Settings2, SquarePen, Trash2, X } from 'lucide-vue-next';
-import { archiveRetry, archiveStatus, chooseWorkspace, memoryGraph, memoryRead, memorySave, memoryAdoptSuggestion, memorySearch, openMemoryFile, repositoryAdd, repositoryDelete, repositoryRename, semanticSearch, settingsGet, settingsSave, workspaceMigrate, workspaceOpen, workspaceRefresh } from './api';
-import type { AppSettings, ArchiveStatus, MemoryGraph, MemoryInput, MemoryRecord, MemorySummary, Repository, SearchHit, SearchResponse, SettingsInput, Workspace } from './types';
+import { Activity, ArrowLeft, ArrowRight, Bell, BookOpen, Check, ChevronRight, CircleAlert, Clock3, Database, FileText, FolderOpen, GitBranch, History, Link2, ListTree, Orbit, PanelLeft, Plus, RefreshCw, Search, Settings2, SquarePen, Trash2, X } from 'lucide-vue-next';
+import { archiveRetry, archiveStatus, changeMemoryFile, chooseAttachment, chooseWorkspace, memoryGraph, memoryChangeState, memoryRead, memorySave, memoryAdoptSuggestion, memorySearch, openAttachment, openMemoryFile, repositoryAdd, repositoryDelete, repositoryRename, settingsGet, settingsSave, workspaceMigrate, workspaceOpen, workspaceRefresh } from './api';
+import type { AppSettings, ArchiveStatus, FileChange, MemoryGraph, MemoryInput, MemoryPriority, MemoryRecord, MemoryStateChange, MemorySummary, Repository, SettingsInput, Workspace } from './types';
+import { PRIORITY_LABELS } from './types';
 import MarkdownView from './components/MarkdownView.vue';
 import MemoryEditor from './components/MemoryEditor.vue';
 import MemoryProvenance from './components/MemoryProvenance.vue';
@@ -13,6 +14,9 @@ import MemoryUpdateLog from './components/MemoryUpdateLog.vue';
 import SettingsPanel from './components/SettingsPanel.vue';
 import ArchiveUsagePage from './components/ArchiveUsagePage.vue';
 import ArchiveSidebarStatus from './components/ArchiveSidebarStatus.vue';
+import ReconciliationPage from './components/ReconciliationPage.vue';
+import FileManagement from './components/FileManagement.vue';
+import AppSelect from './components/AppSelect.vue';
 import MemoryAccessPage from './components/MemoryAccessPage.vue';
 import { getArchiveSidebarState } from './archive-sidebar';
 import { installSmoothWheelScroll } from './smooth-scroll';
@@ -26,8 +30,11 @@ import type { TransferApplyResult } from './transfer';
 import brandMark from '../src-tauri/icons/128x128.png';
 
 const workspace = ref<Workspace | null>(null);
-const view = ref<'workbench' | 'graph' | 'editor' | 'settings' | 'archive' | 'access'>('workbench');
+const view = ref<'workbench' | 'graph' | 'editor' | 'settings' | 'archive' | 'access' | 'files' | 'reconcile'>('workbench');
+const fileFocus = ref<{ id: string; version: string | null } | null>(null);
+const changingAttachment = ref(false);
 const theme = shallowRef<ThemeConfig>({ ...DEFAULT_THEME });
+const themeLoadError = ref('');
 const savingTheme = ref(false);
 const transferPanel = ref<InstanceType<typeof TransferPanel>>();
 let themeVersion = 0;
@@ -41,6 +48,7 @@ let graphStale = true;
 let graphVersion = 0;
 let workbenchNeedsRefresh = false;
 const appSettings = ref<AppSettings | null>(null);
+const settingsLoadError = ref('');
 const archive = ref<ArchiveStatus | null>(null);
 const archiveTab = ref<'usage' | 'archive'>('usage');
 const archiveReadError = ref('');
@@ -50,14 +58,12 @@ const savingSettings = ref(false);
 const retryingArchive = ref(false);
 const activeRepositoryId = ref<string | null>(null);
 const query = ref('');
-const searchMode = ref<'semantic' | 'keyword'>('semantic');
-const semanticResult = ref<SearchResponse | null>(null);
+const keyword = computed(() => query.value.trim());
+const priorityLabels = { ...PRIORITY_LABELS, forgotten: '遗忘' };
+const priorityOptions = Object.entries(priorityLabels).map(([value, label]) => ({ value, label }));
+const changingMemoryState = ref(false);
 const searchError = ref('');
-const results = ref<(MemorySummary & Partial<SearchHit>)[]>([]);
-const expandedGroup = ref<string | null>(null);
-const groupResult = ref<SearchResponse | null>(null);
-const groupLoading = ref(false);
-const groupError = ref('');
+const results = ref<MemorySummary[]>([]);
 const adopting = ref(false);
 const allMemories = ref<MemorySummary[]>([]);
 const selectedMemory = ref<MemoryRecord | null>(null);
@@ -75,8 +81,26 @@ const changingWorkspace = ref(false);
 const searching = ref(false);
 const reading = ref(false);
 const saving = ref(false);
-const error = ref('');
-const status = ref('');
+const operationError = ref('');
+const notificationActions = {
+  library: '打开记忆库设置',
+  archive: '查看归档队列',
+  'archive-settings': '打开自动归档设置',
+  graph: '打开记忆星图',
+  models: '打开模型服务',
+  theme: '打开主题与外观',
+} as const;
+type NotificationTarget = keyof typeof notificationActions;
+type WorkspaceNotification = { id: number; message: string } & (
+  { kind: 'success'; target?: never } | { kind: 'error'; target: NotificationTarget; read: boolean }
+);
+const notificationItems = ref<WorkspaceNotification[]>([]);
+const notifications = ref<HTMLDetailsElement>();
+const unreadCount = computed(() => notificationItems.value.filter(item => item.kind === 'success' || !item.read).length);
+const lastError = computed(() => notificationItems.value.find(item => item.kind === 'error' && !item.read)?.message ?? '');
+const lastSuccess = computed(() => notificationItems.value.find(item => item.kind === 'success')?.message ?? '');
+const viewedNotifications = new Set<number>();
+let nextNotificationId = 0;
 const narrowReader = ref(false);
 const sidebarOpen = ref(false);
 const sidebarCollapsed = ref(false);
@@ -105,7 +129,6 @@ let modalTrigger: HTMLElement | undefined;
 let searchVersion = 0;
 let readVersion = 0;
 let searchTimer: ReturnType<typeof setTimeout>;
-let statusTimer: ReturnType<typeof setTimeout>;
 let archiveTimer: ReturnType<typeof setInterval>;
 let pollingArchive = false;
 let archiveRevision = '';
@@ -117,24 +140,50 @@ let discardOnClose = false;
 const repositories = computed(() => workspace.value?.repositories ?? []);
 const activeRepository = computed(() => repositories.value.find(repo => repo.id === activeRepositoryId.value));
 const currentRepository = computed(() => repositories.value.find(repo => repo.id === selectedMemory.value?.repositoryId));
+const selectedPriority = computed(() => selectedMemory.value ? memoryPriority(selectedMemory.value) : 'normal');
 const totalMemories = computed(() => repositories.value.reduce((sum, repo) => sum + repo.memoryCount, 0));
 const relatedMemories = computed(() => selectedMemory.value?.relatedIds.map(id => ({ id, memory: allMemories.value.find(memory => memory.id === id) })) ?? []);
 const pageTitle = computed(() => {
   const page = view.value;
   if (page === 'editor') return editingMemory.value ? '编辑记忆' : '新增记忆';
-  return { workbench: '记忆工作台', graph: '记忆星图', settings: '设置与接入', archive: '归档与用量', access: '记忆访问' }[page];
+  return { workbench: '记忆工作台', graph: '记忆星图', settings: '设置与接入', archive: '归档与用量', access: '记忆访问', files: '文件管理', reconcile: '整理旧记忆' }[page];
 });
-const pendingVectors = computed(() => allMemories.value.filter(memory =>
-  (!activeRepositoryId.value || memory.repositoryId === activeRepositoryId.value) &&
-  ['unconfigured', 'pending', 'processing'].includes(memory.embeddingStatus)).length);
-const semanticActive = computed(() => query.value.trim().length > 0 && searchMode.value === 'semantic');
-const searchLabel = computed(() => semanticResult.value ? ({ keyword: '关键词匹配', semantic: '语义相关度', hybrid: '综合排序', id: '精确 ID', group: '同组记忆' }[semanticResult.value.searchMode]) : '');
 const canUseNative = isTauri();
 
 function notify(message: string) {
-  status.value = message;
-  clearTimeout(statusTimer);
-  statusTimer = setTimeout(() => { status.value = ''; }, 4500);
+  notificationItems.value = [{ id: ++nextNotificationId, message, kind: 'success' }, ...notificationItems.value];
+}
+
+function resolveNotification(target: NotificationTarget) {
+  notificationItems.value = notificationItems.value.filter(item => item.target !== target);
+}
+
+function reportError(cause: unknown, target?: NotificationTarget) {
+  const message = String(cause);
+  if (!target) {
+    operationError.value = message;
+    return;
+  }
+  if (notificationItems.value.some(item => item.kind === 'error' && item.target === target && item.message === message)) return;
+  resolveNotification(target);
+  notificationItems.value = [{ id: ++nextNotificationId, message, kind: 'error', target, read: false }, ...notificationItems.value];
+}
+
+function openNotificationTarget(target: NotificationTarget) {
+  if (notifications.value) notifications.value.open = false;
+  if (target === 'archive') openArchiveDestination('archive');
+  else if (target === 'graph') showStarMap();
+  else if (target === 'library' && !workspace.value) openDirectory();
+  else {
+    navigate(() => {
+      if (!workspace.value) {
+        view.value = 'workbench';
+        return;
+      }
+      view.value = 'settings';
+      void nextTick(() => settingsPanel.value?.chooseTab(target === 'archive-settings' ? 'archive' : target));
+    });
+  }
 }
 
 function navigate(action: () => void) {
@@ -155,9 +204,13 @@ function changeTheme(next: ThemeConfig) {
   themeWrites = themeWrites.then(async () => {
     try {
       const saved = await themeSave(next);
-      if (version === themeVersion) theme.value = saved;
+      if (version === themeVersion) {
+        theme.value = saved;
+        themeLoadError.value = '';
+        resolveNotification('theme');
+      }
     } catch (cause) {
-      error.value = String(cause);
+      reportError(cause, 'theme');
     } finally {
       if (version === themeVersion) savingTheme.value = false;
     }
@@ -192,7 +245,7 @@ async function importedTransfer(result: TransferApplyResult) {
       await invalidateGraph();
       if (selectedMemory.value) await readMemory(selectedMemory.value.id, false);
     } catch (cause) {
-      error.value = String(cause);
+      reportError(cause, 'library');
     } finally {
       loading.value = false;
     }
@@ -250,8 +303,9 @@ async function loadGraph() {
     if (version !== graphVersion) return;
     graph.value = result;
     graphStale = false;
+    resolveNotification('graph');
   } catch (cause) {
-    if (version === graphVersion) error.value = String(cause);
+    if (version === graphVersion) reportError(cause, 'graph');
   } finally {
     if (version === graphVersion) graphLoading.value = false;
   }
@@ -283,9 +337,48 @@ function openGraphMemory(id: string) {
   void readMemory(id);
 }
 
+function showFiles(id?: string, version: string | null = null) {
+  navigate(() => {
+    fileFocus.value = id ? { id, version } : null;
+    view.value = 'files';
+  });
+}
+
+async function filesChanged() {
+  allMemories.value = await memorySearch(null, '');
+  await invalidateGraph();
+  workbenchNeedsRefresh = true;
+}
+
+async function editAttachment(input?: FileChange) {
+  const memory = selectedMemory.value;
+  if (!memory || changingAttachment.value) return;
+  changingAttachment.value = true;
+  operationError.value = '';
+  try {
+    const path = input ? null : await chooseAttachment();
+    if (!input && !path) return;
+    const saved = await changeMemoryFile(memory.id, memory.revision, input ?? { action: 'add', path: path! });
+    if (selectedMemory.value?.id === saved.id) selectedMemory.value = saved;
+    await filesChanged();
+  } catch (cause) {
+    reportError(cause);
+  } finally {
+    changingAttachment.value = false;
+  }
+}
+
+async function openBackup(id: string, version: string | null) {
+  if (!version) return;
+  operationError.value = '';
+  try { await openAttachment(id, version); }
+  catch (cause) { reportError(cause); }
+}
+
 async function readMemory(id: string, reveal = true) {
   const version = ++readVersion;
   reading.value = true;
+  if (reveal) operationError.value = '';
   try {
     const memory = await memoryRead(id);
     if (version !== readVersion) return;
@@ -300,7 +393,7 @@ async function readMemory(id: string, reveal = true) {
       }
     }
   } catch (cause) {
-    if (version === readVersion) error.value = String(cause);
+    if (version === readVersion) reportError(cause);
   } finally {
     if (version === readVersion) reading.value = false;
   }
@@ -317,19 +410,7 @@ async function searchMemories() {
   searching.value = true;
   searchError.value = '';
   try {
-    let memories: (MemorySummary & Partial<SearchHit>)[];
-    expandedGroup.value = null;
-    groupResult.value = null;
-    if (query.value.trim()) {
-      const response = await semanticSearch({ query: query.value.trim(), repositoryId: activeRepositoryId.value, limit: 5, mode: searchMode.value === 'keyword' ? 'keyword' : 'auto' });
-      if (version !== searchVersion) return;
-      semanticResult.value = response;
-      memories = response.results;
-    } else {
-      memories = await memorySearch(activeRepositoryId.value, query.value);
-      if (version !== searchVersion) return;
-      semanticResult.value = null;
-    }
+    const memories = await memorySearch(activeRepositoryId.value, keyword.value);
     if (version !== searchVersion) return;
     results.value = memories;
     workbenchNeedsRefresh = false;
@@ -342,7 +423,6 @@ async function searchMemories() {
     if (version === searchVersion) {
       searchError.value = String(cause);
       results.value = [];
-      semanticResult.value = null;
     }
   } finally {
     if (version === searchVersion) searching.value = false;
@@ -373,21 +453,31 @@ function moveSearchFocus(event: KeyboardEvent) {
   target.focus();
 }
 
-function useKeywordSearch() {
-  searchMode.value = 'keyword';
+function memoryPriority(memory: MemorySummary): keyof typeof priorityLabels {
+  return memory.retentionState === 'forgotten' ? 'forgotten' : memory.priority ?? 'normal';
 }
 
-async function expandGroup(memory: MemorySummary, offset = 0) {
-  expandedGroup.value = memory.id;
-  groupLoading.value = true;
-  groupError.value = '';
+async function changeSelectedMemoryPriority(value: string) {
+  const current = selectedMemory.value;
+  if (!current || changingMemoryState.value) return;
+  const forgotten = current.retentionState === 'forgotten';
+  if (value === 'forgotten' && forgotten) return;
+  const change: MemoryStateChange = value === 'forgotten'
+    ? { action: 'forget' }
+    : { action: forgotten ? 'restore' : 'set_priority', priority: value as MemoryPriority };
+  changingMemoryState.value = true;
+  operationError.value = '';
   try {
-    const result = await semanticSearch({ repositoryId: memory.repositoryId, groupOf: memory.id, offset, limit: 5 });
-    if (expandedGroup.value === memory.id) groupResult.value = result;
+    const saved = await memoryChangeState(current.id, current.revision, change);
+    allMemories.value = await memorySearch(null, '');
+    if (selectedMemory.value?.id === saved.id) selectedMemory.value = saved;
+    await invalidateGraph();
+    await searchMemories();
   } catch (cause) {
-    if (expandedGroup.value === memory.id) groupError.value = String(cause);
+    reportError(cause);
+    if (selectedMemory.value?.id === current.id) await readMemory(current.id, false);
   } finally {
-    if (expandedGroup.value === memory.id) groupLoading.value = false;
+    changingMemoryState.value = false;
   }
 }
 
@@ -395,7 +485,7 @@ async function adoptSuggestion(sourceId: string) {
   const current = selectedMemory.value;
   if (!current || adopting.value) return;
   adopting.value = true;
-  error.value = '';
+  operationError.value = '';
   try {
     const saved = await memoryAdoptSuggestion(current.id, sourceId, current.revision);
     allMemories.value = await memorySearch(null, '');
@@ -404,7 +494,7 @@ async function adoptSuggestion(sourceId: string) {
     selectedMemory.value = saved;
     notify('已采用建议，当前结论记为人工确认');
   } catch (cause) {
-    error.value = String(cause);
+    reportError(cause);
     if (selectedMemory.value?.id === current.id) await readMemory(current.id, false);
   } finally {
     adopting.value = false;
@@ -413,14 +503,12 @@ async function adoptSuggestion(sourceId: string) {
 
 async function loadWorkspace(path?: string, migrate = false) {
   loading.value = true;
-  error.value = '';
   try {
     const next = path && migrate ? await workspaceMigrate(path) : await workspaceOpen(path);
     clearTimeout(searchTimer);
     searchVersion++;
     readVersion++;
     searchError.value = '';
-    semanticResult.value = null;
     searching.value = false;
     graphVersion++;
     graph.value = null;
@@ -447,12 +535,13 @@ async function loadWorkspace(path?: string, migrate = false) {
     }
     await searchMemories();
     if (path) {
-      appSettings.value = await settingsGet();
+      await loadAppSettings();
       await readArchiveStatus();
       notify(migrate ? '记忆库已迁移' : '已打开记忆库');
     }
+    resolveNotification('library');
   } catch (cause) {
-    error.value = String(cause);
+    reportError(cause, 'library');
   } finally {
     loading.value = false;
   }
@@ -460,7 +549,7 @@ async function loadWorkspace(path?: string, migrate = false) {
 
 async function refreshWorkspace() {
   loading.value = true;
-  error.value = '';
+  operationError.value = '';
   try {
     workspace.value = await workspaceRefresh();
     allMemories.value = await memorySearch(null, '');
@@ -473,26 +562,34 @@ async function refreshWorkspace() {
     }
     await searchMemories();
     if (currentId && allMemories.value.some(memory => memory.id === currentId)) await readMemory(currentId, false);
+    resolveNotification('library');
     notify('已重新读取本地 Markdown');
   } catch (cause) {
-    error.value = String(cause);
+    reportError(cause);
   } finally {
     loading.value = false;
   }
 }
 
-async function saveAppSettings(input: SettingsInput) {
-  savingSettings.value = true;
-  error.value = '';
+async function loadAppSettings() {
   try {
-    const embeddingChanged = appSettings.value?.embedding.baseUrl !== input.embedding.baseUrl.trim() ||
-      appSettings.value?.embedding.model !== input.embedding.model.trim() || input.embedding.apiKey !== undefined;
+    appSettings.value = await settingsGet();
+    settingsLoadError.value = '';
+  } catch (cause) {
+    settingsLoadError.value = String(cause);
+  }
+}
+
+async function saveAppSettings(input: SettingsInput, settingsTab: 'models' | 'archive') {
+  const target = settingsTab === 'archive' ? 'archive-settings' : 'models';
+  savingSettings.value = true;
+  try {
     appSettings.value = await settingsSave(input);
-    if (embeddingChanged && semanticActive.value) await searchMemories();
+    resolveNotification(target);
     await updateArchive();
     notify('模型服务和归档设置已保存');
   } catch (cause) {
-    error.value = String(cause);
+    reportError(cause, target);
   } finally {
     savingSettings.value = false;
   }
@@ -532,7 +629,7 @@ async function updateArchive() {
       if (selectedMemory.value) await readMemory(selectedMemory.value.id, false);
     }
   } catch (cause) {
-    error.value = String(cause);
+    archiveReadError.value = String(cause);
   } finally {
     pollingArchive = false;
   }
@@ -540,13 +637,13 @@ async function updateArchive() {
 
 async function retryArchive() {
   retryingArchive.value = true;
-  error.value = '';
   try {
     await archiveRetry();
+    resolveNotification('archive');
     await updateArchive();
     notify('已重新加入后台处理队列');
   } catch (cause) {
-    error.value = String(cause);
+    reportError(cause, 'archive');
   } finally {
     retryingArchive.value = false;
   }
@@ -580,14 +677,13 @@ function startEditor(memory: MemoryRecord | null = null) {
     }
     editingMemory.value = memory;
     editorKey.value++;
-    error.value = '';
     view.value = 'editor';
   });
 }
 
 async function saveMemory(input: MemoryInput) {
   saving.value = true;
-  error.value = '';
+  operationError.value = '';
   try {
     const saved = await memorySave(input);
     allMemories.value = await memorySearch(null, '');
@@ -602,7 +698,7 @@ async function saveMemory(input: MemoryInput) {
     await searchMemories();
     notify('记忆已保存到 Markdown');
   } catch (cause) {
-    error.value = String(cause);
+    reportError(cause);
   } finally {
     saving.value = false;
   }
@@ -626,7 +722,7 @@ async function pickDirectory(migrate: boolean) {
       await loadWorkspace(path, migrate);
     }
   } catch (cause) {
-    error.value = String(cause);
+    reportError(cause, 'library');
   } finally {
     changingWorkspace.value = false;
   }
@@ -732,8 +828,9 @@ async function saveRepositoryAction() {
 
 async function openOriginal() {
   if (!selectedMemory.value) return;
+  operationError.value = '';
   try { await openMemoryFile(selectedMemory.value.id); }
-  catch (cause) { error.value = String(cause); }
+  catch (cause) { reportError(cause); }
 }
 
 function formatDate(value: string) {
@@ -742,11 +839,49 @@ function formatDate(value: string) {
   return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date).replaceAll('/', '-');
 }
 
+function closeNotificationsOutside(event: PointerEvent) {
+  const panel = notifications.value;
+  if (panel?.open && !event.composedPath().includes(panel)) panel.open = false;
+}
+
+function recordVisibleNotifications() {
+  const entry = notifications.value;
+  if (!entry?.open) return;
+  const panel = entry.querySelector<HTMLElement>('.notification-panel')!;
+  const bounds = panel.getBoundingClientRect();
+  for (const item of panel.querySelectorAll<HTMLElement>('[data-read-notification]')) {
+    const rect = item.getBoundingClientRect();
+    if (rect.top >= bounds.top && rect.bottom <= bounds.bottom) {
+      viewedNotifications.add(Number(item.dataset.readNotification));
+    }
+  }
+}
+
+function notificationToggled(event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open) {
+    recordVisibleNotifications();
+  } else {
+    notificationItems.value = notificationItems.value.filter(item => !viewedNotifications.has(item.id));
+    viewedNotifications.clear();
+  }
+}
+
+function markAllNotificationsRead() {
+  notificationItems.value = notificationItems.value.flatMap(item =>
+    item.kind === 'error' ? [{ ...item, read: true }] : []);
+  viewedNotifications.clear();
+  void nextTick(() => (notifications.value?.querySelector('summary') ?? sidebarToggle.value)?.focus({ preventScroll: true }));
+}
+
 function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
     if (repositoryMenu.value) {
       closeRepositoryMenu();
       repositoryMenuTrigger?.focus({ preventScroll: true });
+    }
+    else if (notifications.value?.open) {
+      notifications.value.open = false;
+      notifications.value.querySelector('summary')?.focus({ preventScroll: true });
     }
     else if (repositoryAction.value && !savingRepository.value) repositoryAction.value = null;
     else if (repositoryDialog.value && !addingRepository.value) repositoryDialog.value = false;
@@ -783,16 +918,17 @@ watch(modalOpen, open => {
 });
 
 watch(() => selectedMemory.value?.id, () => { readerTitleScrolled.value = false; });
+watch(view, () => { operationError.value = ''; }, { flush: 'sync' });
+watch(notificationItems, recordVisibleNotifications, { flush: 'post' });
 
-watch([activeRepositoryId, query, searchMode], () => {
+watch([activeRepositoryId, keyword], () => {
   clearTimeout(searchTimer);
   if (resultScroll.value) resultScroll.value.scrollTop = 0;
   if (!workspace.value || loading.value) return;
   searchVersion++;
   searchError.value = '';
-  semanticResult.value = null;
   searching.value = true;
-  searchTimer = setTimeout(searchMemories, semanticActive.value ? 550 : 160);
+  searchTimer = setTimeout(searchMemories, 160);
 }, { flush: 'sync' });
 
 onMounted(async () => {
@@ -800,6 +936,7 @@ onMounted(async () => {
   sidebarMedia.addEventListener('change', updateSidebarLayout);
   document.addEventListener('keydown', keydown);
   document.addEventListener('pointerdown', closeRepositoryMenu);
+  document.addEventListener('pointerdown', closeNotificationsOutside);
   window.addEventListener('resize', closeRepositoryMenu);
   document.addEventListener('scroll', closeRepositoryMenu, true);
   if (canUseNative) {
@@ -823,24 +960,20 @@ onMounted(async () => {
     });
     await Promise.all([
       loadWorkspace(),
-      themeGet().then(value => { theme.value = value; applyTheme(value); }).catch(cause => { error.value = String(cause); }),
+      themeGet().then(value => { theme.value = value; applyTheme(value); }).catch(cause => { themeLoadError.value = String(cause); }),
     ]);
-    try {
-      appSettings.value = await settingsGet();
-      await updateArchive();
-    } catch (cause) {
-      error.value = String(cause);
-    }
+    await loadAppSettings();
+    if (appSettings.value) await updateArchive();
     archiveTimer = setInterval(updateArchive, 3000);
   } else loading.value = false;
 });
 onBeforeUnmount(() => {
   clearTimeout(searchTimer);
-  clearTimeout(statusTimer);
   clearInterval(archiveTimer);
   document.removeEventListener('keydown', keydown);
   sidebarMedia.removeEventListener('change', updateSidebarLayout);
   document.removeEventListener('pointerdown', closeRepositoryMenu);
+  document.removeEventListener('pointerdown', closeNotificationsOutside);
   window.removeEventListener('resize', closeRepositoryMenu);
   document.removeEventListener('scroll', closeRepositoryMenu, true);
   stopSmoothWheelScroll?.();
@@ -869,6 +1002,8 @@ onBeforeUnmount(() => {
           <BookOpen :size="18" /><span>记忆工作台</span></button>
         <button aria-label="记忆星图" :title="sidebarExpanded ? undefined : '记忆星图'" :class="{ active: view === 'graph' }" :aria-current="view === 'graph' ? 'page' : undefined" :disabled="!workspace" data-testid="star-map-navigation" @click="showStarMap()">
           <Orbit :size="18" /><span>记忆星图</span></button>
+        <button aria-label="文件管理" :title="sidebarExpanded ? undefined : '文件管理'" :class="{ active: view === 'files' }" :aria-current="view === 'files' ? 'page' : undefined" :disabled="!workspace" @click="showFiles()">
+          <FolderOpen :size="18" /><span>文件管理</span></button>
         <button aria-label="新增记忆" :title="sidebarExpanded ? undefined : '新增记忆'" :class="{ active: view === 'editor' }" :aria-current="view === 'editor' ? 'page' : undefined" :disabled="!workspace || saving" @click="startEditor()">
           <SquarePen :size="18" /><span>新增记忆</span></button>
         <button aria-label="记忆访问" :title="sidebarExpanded ? undefined : '记忆访问'" :class="{ active: view === 'access' }" :aria-current="view === 'access' ? 'page' : undefined" @click="navigate(() => { view = 'access'; })" data-testid="memory-access-navigation">
@@ -906,21 +1041,40 @@ onBeforeUnmount(() => {
         <span class="workspace-label">个人空间</span>
         <span class="breadcrumb-slash">/</span>
         <span :key="pageTitle" class="current-page-title">{{ pageTitle }}</span>
-        <span class="storage-label">
-          <Database :size="15" />本机存储</span>
-      </header>
-      <div v-if="error" class="error-banner" role="alert">
-        <span>{{ error }}</span>
-        <button class="icon-button" aria-label="关闭错误提示" @click="error = ''">
-          <X :size="16" />
-        </button>
-      </div>
-      <div v-if="workspace?.warnings.length" class="warnings-banner">
-        <details>
-          <summary>{{ workspace.warnings.length }} 个文件需要检查</summary>
-          <p v-for="warning in workspace.warnings" :key="warning">{{ warning }}</p>
+        <details v-if="notificationItems.length" ref="notifications" class="topbar-notifications" @toggle="notificationToggled">
+          <summary class="text-button notification-trigger" :class="{ 'has-error': lastError }"
+            aria-controls="workspace-notification-panel" :aria-label="unreadCount ? `通知，${unreadCount} 条未读` : '通知'">
+            <Bell :size="16" aria-hidden="true" />
+            <span class="notification-trigger-label">通知</span>
+            <span v-if="unreadCount" class="notification-count" aria-hidden="true">{{ unreadCount }}</span>
+          </summary>
+          <section id="workspace-notification-panel" class="notification-panel glass-raised" aria-label="通知详情" @scroll.passive="recordVisibleNotifications">
+            <header class="notification-panel-heading">
+              <h2>通知</h2>
+              <button v-if="unreadCount" type="button" class="text-button notification-action" @click="markAllNotificationsRead">全部已读</button>
+            </header>
+            <div v-for="item in notificationItems" :key="item.id" class="notification-row" :data-read-notification="item.target ? undefined : item.id">
+              <p :class="`notification-${item.kind}`">
+                <CircleAlert v-if="item.kind === 'error'" :size="16" aria-hidden="true" />
+                <Check v-else :size="16" aria-hidden="true" />
+                <span>{{ item.message }}</span>
+              </p>
+              <button v-if="item.target" type="button" class="text-button notification-action" @click="openNotificationTarget(item.target)">
+                {{ notificationActions[item.target] }}<ChevronRight :size="14" aria-hidden="true" />
+              </button>
+              <button v-else type="button" class="text-button notification-action" @click="notificationItems = notificationItems.filter(entry => entry.id !== item.id)">已读</button>
+            </div>
+          </section>
         </details>
-      </div>
+        <span class="notification-live" role="alert">{{ lastError }}</span>
+        <span class="notification-live" role="status">{{ lastSuccess }}</span>
+        <div class="topbar-actions">
+          <button v-if="workspace && view === 'workbench'" type="button" class="text-button reconcile-entry" @click="navigate(() => { view = 'reconcile'; })">
+            <ListTree :size="15" aria-hidden="true" />整理旧记忆
+          </button>
+          <span class="storage-label"><Database :size="15" aria-hidden="true" /><span>本机存储</span></span>
+        </div>
+      </header>
       <section v-if="!canUseNative" class="launch-view">
         <span class="welcome-mark">
           <BookOpen :size="34" />
@@ -957,85 +1111,56 @@ onBeforeUnmount(() => {
               </button>
               <kbd v-else>⌘ K</kbd>
             </div>
-            <div class="search-mode" role="group" aria-label="检索方式">
-              <button :class="{ active: searchMode === 'semantic' }" :aria-pressed="searchMode === 'semantic'" data-testid="semantic-mode" @click="searchMode = 'semantic'">自动检索</button>
-              <button :class="{ active: searchMode === 'keyword' }" :aria-pressed="searchMode === 'keyword'" data-testid="keyword-mode" @click="searchMode = 'keyword'">关键词</button>
-            </div>
             <div class="list-result-label">
-              <span>{{ query.trim() ? '搜索结果' : '最近记忆' }}<b>{{ results.length }}</b>
+              <span>{{ keyword ? '搜索结果' : '全部记忆' }}<b>{{ results.length }}</b>
               </span>
-              <span role="status">{{ searching ? '正在检索…' : searchError ? '检索未完成' : semanticResult ? `${searchLabel} · 前 5 条` : query.trim() ? '关键词匹配' : '按更新时间' }}</span>
+              <span role="status">{{ searching ? '正在检索…' : searchError ? '检索未完成' : keyword ? '关键词匹配' : '按更新时间' }}</span>
             </div>
           </div>
           <div ref="resultScroll" class="result-scroll" :aria-busy="searching">
+            <p v-if="operationError && !narrowReader" class="search-error" role="alert">{{ operationError }}</p>
             <div v-if="searchError" class="search-error" role="alert" data-testid="search-error">
-              <h2>{{ semanticActive ? '语义检索暂不可用' : '检索暂不可用' }}</h2>
+              <h2>检索暂不可用</h2>
               <p>{{ searchError }}</p>
-              <button v-if="semanticActive" class="button" @click="useKeywordSearch">改用关键词检索</button>
-              <button v-else class="button" @click="submitSearch()">重新检索</button>
+              <button class="button" @click="submitSearch()">重新检索</button>
             </div>
-            <p v-if="semanticResult?.fallbackReason" class="search-index-note" role="status">已使用本地关键词：{{ semanticResult.fallbackReason }}</p>
-            <p v-else-if="semanticResult?.pendingEmbeddings" class="search-index-note">{{ semanticResult.pendingEmbeddings }} 条向量未就绪，{{ semanticResult.searchMode === 'keyword' ? '当前使用本地关键词。' : '已用关键词补查。' }}</p>
-            <div v-for="memory in results" :key="memory.id" class="memory-result-group">
-            <button class="memory-result" :class="{ selected: selectedMemory?.id === memory.id }" :aria-current="selectedMemory?.id === memory.id || undefined" :data-memory-id="memory.id" @click="selectMemory(memory.id)" @keydown.up="moveSearchFocus" @keydown.down="moveSearchFocus">
+            <button v-for="memory in results" :key="memory.id" class="memory-result" :class="{ selected: selectedMemory?.id === memory.id }" :aria-current="selectedMemory?.id === memory.id || undefined" :data-memory-id="memory.id" :data-priority="memoryPriority(memory)" @click="selectMemory(memory.id)" @keydown.up="moveSearchFocus" @keydown.down="moveSearchFocus">
               <span class="result-meta">
                 <span>
-                  <i />{{ memory.kind || '工作记录' }}</span>
+                  <i />{{ memory.kind || '工作记录' }} · {{ priorityLabels[memoryPriority(memory)] }}</span>
                 <time>{{ formatDate(memory.updatedAt) }}</time>
               </span>
               <h2>{{ memory.title }}</h2>
               <p v-if="memory.summary">{{ memory.summary }}</p>
-              <span v-if="memory.matchesHistoryOnly" class="result-index-state">命中{{ memory.matchedSections?.filter(section => section.status !== 'current').map(section => section.title).join('、') }}，上方为当前结论</span>
+              <span v-if="memory.conclusionState === 'superseded'" class="result-index-state">已被替代</span>
+              <span v-else-if="memory.conclusionState === 'withdrawn'" class="result-index-state">已撤销</span>
               <span v-if="memory.embeddingStatus === 'pending' || memory.embeddingStatus === 'processing'" class="result-index-state"><Clock3 :size="11" />向量{{ memory.embeddingStatus === 'processing' ? '生成中' : '待生成' }}</span>
               <span v-else-if="memory.embeddingStatus === 'failed'" class="result-index-state failed">向量生成失败</span>
               <span v-if="!activeRepositoryId" class="result-repository">{{ repositories.find(repo => repo.id === memory.repositoryId)?.name }}</span>
             </button>
-            <div v-if="memory.groupCount && memory.groupCount > 1" class="duplicate-group">
-              <button class="text-button" :aria-expanded="expandedGroup === memory.id" @click="expandedGroup === memory.id ? expandedGroup = null : expandGroup(memory)">相同检索内容 · {{ memory.groupCount }} 条</button>
-              <template v-if="expandedGroup === memory.id">
-                <p v-if="groupError" role="alert">{{ groupError }}</p>
-                <p v-if="groupLoading">正在读取同组记忆…</p>
-                <template v-else-if="groupResult">
-                  <button v-for="member in groupResult.results" :key="member.id" class="group-member text-button" @click="selectMemory(member.id)">{{ member.title }}<small>{{ member.id }}</small></button>
-                  <div class="group-pagination">
-                    <button class="text-button" :disabled="!groupResult.offset" @click="expandGroup(memory, Math.max(0, (groupResult.offset ?? 0) - 5))">上一页</button>
-                    <span>{{ (groupResult.offset ?? 0) + 1 }}–{{ Math.min((groupResult.offset ?? 0) + 5, groupResult.total ?? 0) }} / {{ groupResult.total }}</span>
-                    <button class="text-button" :disabled="!groupResult.hasMore" @click="expandGroup(memory, (groupResult.offset ?? 0) + 5)">下一页</button>
-                  </div>
-                </template>
-              </template>
-            </div>
-            </div>
             <div v-if="!results.length && !searching && !searchError" class="list-empty">
-              <Search v-if="query" :size="26" />
+              <Search v-if="keyword" :size="26" />
               <FolderOpen v-else :size="26" />
-              <h2>{{ query ? '没有找到相关记忆' : '仓库记忆会出现在这里' }}</h2>
-              <button v-if="query" class="button" @click="clearSearch">清空搜索</button>
+              <h2>{{ keyword ? '没有找到相关记忆' : '仓库记忆会出现在这里' }}</h2>
+              <button v-if="keyword" class="button" @click="clearSearch">清空搜索</button>
               <button v-else class="button" @click="startEditor()">
                 <Plus :size="15" />新增记忆</button>
             </div>
           </div>
-          <footer class="list-footer search-footer">
-            <div v-if="semanticResult" class="search-metrics" data-testid="search-metrics">
-              <span>{{ semanticResult.queryVectorCached ? '复用查询向量' : semanticResult.embeddingLatencyMs ? `向量 API ${semanticResult.embeddingLatencyMs} ms` : searchLabel }} · 本地 {{ semanticResult.localSearchMs.toFixed(1) }} ms</span>
-              <span>{{ semanticResult.queryVectorCached ? '本次 0 token' : semanticResult.queryUsageReported ? `本次 ${semanticResult.embeddingInputTokens} tokens` : '用量未返回' }}</span>
-            </div>
-            <div class="search-footer-status">
-              <Check :size="15" />
-              <button v-if="pendingVectors" class="index-queue-button" @click="navigate(() => { view = 'archive'; })">{{ pendingVectors }} 条向量待生成</button>
-              <span v-else>{{ semanticActive ? '按需读取本地正文' : '本地关键词检索' }}</span>
-              <span class="zero-token">{{ query.trim() ? '正文按需读取' : '不调用模型' }}</span>
-            </div>
+          <footer class="list-footer">
+            <Check :size="15" />
+            <span>本地关键词检索</span>
+            <span class="zero-token">不调用模型</span>
           </footer>
         </section>
         <section class="memory-reader" aria-label="记忆详情" :aria-busy="reading">
           <header class="reader-toolbar">
             <button class="reader-back" @click="returnToPrevious">
-              <ArrowLeft :size="16" />返回{{ relatedHistory.length ? '上一条记忆' : '搜索结果' }}</button>
+              <ArrowLeft :size="16" />返回{{ relatedHistory.length ? '上一条记忆' : keyword ? '搜索结果' : '记忆列表' }}</button>
             <span class="reader-label" :class="{ 'is-scrolled': readerTitleScrolled }" :title="readerTitleScrolled ? selectedMemory?.title : undefined" :aria-hidden="readerTitleScrolled || undefined">
               <BookOpen v-if="!readerTitleScrolled" :size="16" /><span>{{ readerTitleScrolled ? selectedMemory?.title : '记忆详情' }}</span></span>
             <div v-if="selectedMemory" class="reader-actions">
-              <button class="icon-button" aria-label="在星图中查看记忆" title="在星图中查看记忆" data-testid="memory-open-star-map" @click="showStarMap(selectedMemory.id)">
+              <button v-if="selectedMemory.retentionState !== 'forgotten'" class="icon-button" aria-label="在星图中查看记忆" title="在星图中查看记忆" data-testid="memory-open-star-map" @click="showStarMap(selectedMemory.id)">
                 <Orbit :size="17" />
               </button>
               <button class="text-button original-file" aria-label="打开原文件" title="打开原文件" @click="openOriginal">
@@ -1048,6 +1173,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </header>
+          <p v-if="operationError && narrowReader" class="inline-error reader-action-error" role="alert">{{ operationError }}</p>
           <div v-if="selectedMemory" :key="selectedMemory.id" ref="readerScroll" class="reader-scroll" :class="{ 'is-reading': reading, 'title-scrolled': readerTitleScrolled }" data-testid="memory-detail" @scroll.passive="updateReaderTitle">
             <article class="reader-content">
               <button v-if="graphReaderActive" class="related-return" data-testid="memory-return-star-map" @click="showStarMap(null)">
@@ -1058,6 +1184,13 @@ onBeforeUnmount(() => {
               </button>
               <header class="memory-heading">
                 <div class="memory-kicker">
+                  <AppSelect class="priority-select priority-tag" :data-priority="selectedPriority"
+                    :model-value="selectedPriority" :options="priorityOptions" :disabled="changingMemoryState" match-trigger-width
+                    aria-label="记忆优先级" @update:model-value="changeSelectedMemoryPriority">
+                    <template #option="{ option }">
+                      <span class="kind-chip priority-tag" :data-priority="option.value">{{ option.label }}</span>
+                    </template>
+                  </AppSelect>
                   <span class="kind-chip">{{ selectedMemory.kind }}</span>
                   <span class="memory-id">{{ selectedMemory.id }}</span>
                 </div>
@@ -1066,7 +1199,13 @@ onBeforeUnmount(() => {
                   <span>
                     <GitBranch :size="15" />{{ currentRepository?.name }}</span>
                   <span>
-                    <Clock3 :size="15" />{{ formatDate(selectedMemory.updatedAt) }}</span>
+                    <Clock3 :size="15" />更新于 {{ formatDate(selectedMemory.updatedAt) }}</span>
+                  <span>结论依据 {{ selectedMemory.conclusionAsOf ? formatDate(selectedMemory.conclusionAsOf) : '未记录' }}</span>
+                  <div v-if="selectedMemory.conclusionState === 'superseded' || selectedMemory.conclusionState === 'withdrawn' || selectedMemory.supersededBy" class="memory-state-actions">
+                    <span v-if="selectedMemory.conclusionState === 'superseded'" class="kind-chip">已被替代</span>
+                    <span v-if="selectedMemory.conclusionState === 'withdrawn'" class="kind-chip">已撤销</span>
+                    <button v-if="selectedMemory.supersededBy" class="text-button" @click="selectMemory(selectedMemory.supersededBy)">查看承接记忆</button>
+                  </div>
                 </div>
                 <div v-if="selectedMemory.tags.length" class="memory-tags">
                   <span v-for="tag in selectedMemory.tags" :key="tag"># {{ tag }}</span>
@@ -1095,6 +1234,19 @@ onBeforeUnmount(() => {
                   <p>{{ selectedMemory.source }}</p>
                 </div>
               </div>
+              <section class="related-section memory-attachments">
+                <h2><FolderOpen :size="16" />关联文件<span>{{ selectedMemory.attachments?.length ?? 0 }}</span>
+                  <button class="text-button" :disabled="changingAttachment" @click="editAttachment()">添加文件</button>
+                </h2>
+                <div v-for="file in selectedMemory.attachments ?? []" :key="file.fileId" class="related-link attachment-row">
+                  <FileText :size="16" />
+                  <button class="text-button" @click="showFiles(file.fileId, file.versionId)">{{ file.name }}</button>
+                  <small v-if="file.capturedAt">{{ formatDate(file.capturedAt) }}</small>
+                  <small v-if="file.error">{{ file.error }}</small>
+                  <button v-if="file.available" class="text-button" @click="openBackup(file.fileId, file.versionId)">打开备份</button>
+                  <button v-else class="text-button" :disabled="changingAttachment" @click="editAttachment({ action: 'retry', fileId: file.fileId, sourceId: file.sourceId })">重试备份</button>
+                </div>
+              </section>
               <section v-if="relatedMemories.length" class="related-section">
                 <h2>
                   <Link2 :size="16" />关联记忆<span>{{ relatedMemories.length }}</span>
@@ -1120,11 +1272,16 @@ onBeforeUnmount(() => {
           </div>
         </section>
       </div>
-      <MemoryEditor v-else-if="view === 'editor'" :key="editorKey" ref="editor" :memory="editingMemory" :repositories="repositories" :active-repository-id="activeRepositoryId" :all-memories="allMemories" :saving="saving" @save="saveMemory" @cancel="showWorkbench()" />
+      <MemoryEditor v-else-if="view === 'editor'" :key="editorKey" ref="editor" :memory="editingMemory" :repositories="repositories" :active-repository-id="activeRepositoryId" :all-memories="allMemories" :saving="saving" :save-error="operationError" @save="saveMemory" @cancel="showWorkbench()" />
+      <ReconciliationPage v-else-if="view === 'reconcile'" :repository-id="activeRepositoryId" @back="showWorkbench()" @applied="async count => { await filesChanged(); notify(`已整理 ${count} 条记忆`); }" />
+      <FileManagement v-else-if="view === 'files'" :key="fileFocus?.id ?? 'files'" :repositories="repositories" :memories="allMemories" :initial-file="fileFocus?.id ?? null" :initial-version="fileFocus?.version ?? null" @changed="filesChanged" @open-memory="id => { view = 'workbench'; graphReaderActive = false; void readMemory(id); }" />
       <MemoryAccessPage v-else-if="view === 'access'" :codex-directory="appSettings?.codexDirectory" />
       <ArchiveUsagePage v-else-if="view === 'archive'" v-model="archiveTab" :status="archive" :archive-sources="appSettings?.archiveSources" :memories="allMemories" :read-error="archiveReadError" :retrying="retryingArchive" @retry="retryArchive" @open-memory="id => navigate(() => { view = 'workbench'; selectMemory(id); })" @settings="navigate(() => { view = 'settings'; })" />
-      <SettingsPanel v-else-if="view === 'settings' && workspace" ref="settingsPanel" :settings="appSettings" :workspace="workspace" :saving="savingSettings" :loading="loading" :transferring="transferPanel?.busy" @save="saveAppSettings" @choose-workspace="selectDirectory" @open-workspace="openDirectory" @refresh="refreshWorkspace" @add-repository="navigate(() => { repositoryDialog = true; })" @repository-menu="openRepositoryMenu">
-        <template #theme="{ back }"><ThemePanel embedded :theme="theme" :saving="savingTheme" @change="changeTheme" @back="back" /></template>
+      <SettingsPanel v-else-if="view === 'settings' && workspace" ref="settingsPanel" :settings="appSettings" :workspace="workspace" :saving="savingSettings" :loading="loading" :load-error="settingsLoadError" :refresh-error="operationError" :transferring="transferPanel?.busy" @save="saveAppSettings" @choose-workspace="selectDirectory" @open-workspace="openDirectory" @refresh="refreshWorkspace" @add-repository="navigate(() => { repositoryDialog = true; })" @repository-menu="openRepositoryMenu">
+        <template #theme="{ back }">
+          <p v-if="themeLoadError" class="inline-error" role="alert">{{ themeLoadError }}</p>
+          <ThemePanel embedded :theme="theme" :saving="savingTheme" @change="changeTheme" @back="back" />
+        </template>
         <template #transfer="{ back }">
           <TransferPanel v-if="!savingTheme" ref="transferPanel" embedded :workspace="workspace" :settings="appSettings" :theme="theme" @imported="importedTransfer" @back="back" />
           <p v-else class="settings-empty" aria-busy="true">正在保存主题…</p>
@@ -1135,11 +1292,8 @@ onBeforeUnmount(() => {
         <h1>{{ graphLoading ? '正在读取记忆星图…' : '读取星图未完成' }}</h1>
         <button v-if="!graphLoading" class="button" @click="loadGraph">重新读取</button>
       </section>
-      <MemoryStarMap v-if="workspace && graph" v-show="view === 'graph'" ref="starMap" :active="view === 'graph'" :graph="graph" :repositories="repositories" :initial-memory-id="graphFocusId" @open-memory="openGraphMemory" />
+      <MemoryStarMap v-if="workspace && graph" v-show="view === 'graph'" ref="starMap" :active="view === 'graph'" :graph="graph" :repositories="repositories" :initial-memory-id="graphFocusId" @open-memory="openGraphMemory" @open-attachment="showFiles" />
     </main>
-    <Transition name="notice">
-      <div v-if="status" class="toast glass-raised" role="status"><Check :size="16" />{{ status }}</div>
-    </Transition>
     <MemoryUpdateLog v-if="updateLogOpen && selectedMemory" :memory="selectedMemory" @close="updateLogOpen = false" />
     <Transition name="popover">
       <div v-if="repositoryMenu" ref="repositoryMenuElement" class="repository-menu glass-raised" role="menu" aria-label="仓库操作" :style="{ left: `${repositoryMenu.x}px`, top: `${repositoryMenu.y}px` }" @pointerdown.stop @contextmenu.prevent @keydown.down.prevent="moveRepositoryMenuFocus" @keydown.up.prevent="moveRepositoryMenuFocus">

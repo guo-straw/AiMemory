@@ -73,6 +73,10 @@ pub struct ReadMemoryResult {
     pub related_ids: Vec<String>,
     pub code_paths: Vec<String>,
     pub conclusion_source: String,
+    pub conclusion_state: crate::storage::ConclusionState,
+    pub conclusion_as_of: Option<String>,
+    pub superseded_by: Option<String>,
+    pub attachments: Vec<crate::storage::Attachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<EvidenceSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,6 +117,9 @@ fn list_sections_request(
         return Err("来源条数应在 1 到 20 之间".into());
     }
     let record = vault.read(&request.id)?;
+    if record.summary.state.forgotten() {
+        return Err("该记忆已遗忘，请在知迹中恢复后查阅".into());
+    }
     let mut sources = record.evidence_sources;
     let mut sections = section_ranges(&record.markdown)
         .into_iter()
@@ -169,6 +176,9 @@ fn list_sections_request(
 
 pub fn read_memory(vault: &Vault, request: ReadMemoryRequest) -> Result<ReadMemoryResult, String> {
     let record = vault.read(&request.id)?;
+    if record.summary.state.forgotten() {
+        return Err("该记忆已遗忘，请在知迹中恢复后查阅".into());
+    }
     if request.source_id.is_some() && !matches!(request.mode, ReadMode::Evidence) {
         return Err("sourceId 仅用于 evidence 模式".into());
     }
@@ -270,6 +280,11 @@ pub fn read_memory(vault: &Vault, request: ReadMemoryRequest) -> Result<ReadMemo
         .find(|repository| repository.id == record.summary.repository_id)
         .map(|repository| repository.name)
         .unwrap_or(record.summary.repository_id);
+    let attachments = if let Some(source_id) = &request.source_id {
+        vault.attachments(&request.id, Some(source_id))?
+    } else {
+        record.attachments
+    };
     Ok(ReadMemoryResult {
         id: record.summary.id,
         title: record.summary.title,
@@ -287,6 +302,10 @@ pub fn read_memory(vault: &Vault, request: ReadMemoryRequest) -> Result<ReadMemo
         } else {
             record.conclusion_owner
         },
+        conclusion_state: record.summary.state.conclusion_state,
+        conclusion_as_of: record.summary.state.conclusion_as_of,
+        superseded_by: record.summary.state.superseded_by,
+        attachments,
         evidence,
         message,
         mode: request.mode,
@@ -326,6 +345,8 @@ struct SearchArguments {
     mode: SearchMode,
     group_of: Option<String>,
     offset: Option<usize>,
+    #[serde(default)]
+    include_historical: bool,
 }
 
 impl MemoryServer {
@@ -420,6 +441,7 @@ impl MemoryServer {
                     mode: arguments.mode,
                     group_of: arguments.group_of,
                     offset: arguments.offset,
+                    include_historical: arguments.include_historical,
                 },
                 key,
                 || {
@@ -433,7 +455,7 @@ impl MemoryServer {
             .await
             .map_err(tool_error)?;
         let mut value = serde_json::to_value(&response).map_err(|e| tool_error(e.to_string()))?;
-        value["results"] = json!(response.results.into_iter().map(|hit| json!({"id":hit.memory.id,"title":hit.memory.title,"summary":hit.memory.summary,"repository":repository.name,"score":hit.score,"groupCount":hit.group_count,"matchedSections":hit.matched_sections,"matchesHistoryOnly":hit.matches_history_only})).collect::<Vec<_>>());
+        value["results"] = json!(response.results.into_iter().map(|hit| json!({"id":hit.memory.id,"title":hit.memory.title,"summary":hit.memory.summary,"repository":repository.name,"score":hit.score,"groupCount":hit.group_count,"matchedSections":hit.matched_sections,"matchesHistoryOnly":hit.matches_history_only,"matchTier":hit.match_tier,"matchBasis":hit.match_basis,"priority":hit.memory.state.priority,"conclusionState":hit.memory.state.conclusion_state,"conclusionAsOf":hit.memory.state.conclusion_as_of,"updatedAt":hit.memory.updated_at,"supersededBy":hit.memory.state.superseded_by,"attachmentCount":hit.memory.state.attachment_count})).collect::<Vec<_>>());
         value["repository"] = json!(repository.name);
         Ok(value)
     }
@@ -495,7 +517,7 @@ fn tool_error(message: impl Into<String>) -> Value {
 
 fn tools() -> Vec<Tool> {
     [
-        ("search_memories", "Search memory summaries in the current Git repository. Supply the client's current working directory as cwd. Defaults to the best 5 summaries. Semantic hits are candidates; verify the current conclusion and source evidence before answering. Identical retrieval text is grouped per repository. Keyword and ID modes work offline; vector failures fall back to local keywords. Query embeddings are cached before credentials are accessed. Read sections, evidence, or full content on demand.", json!({"type":"object","properties":{"query":{"type":"string","description":"Search question, literal identifier, or exact memory ID"},"mode":{"type":"string","enum":["auto","keyword","id"],"default":"auto"},"groupOf":{"type":"string","description":"Memory ID whose duplicate group should be expanded; mutually exclusive with query"},"offset":{"type":"integer","minimum":0,"default":0},"cwd":{"type":"string","description":"Client's current Git working directory"},"repository":{"type":"string","description":"Explicit repository ID, exact name, or Git remote URL to override cwd"},"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}},"oneOf":[{"required":["query"],"not":{"required":["groupOf"]}},{"required":["groupOf"],"not":{"required":["query"]}}],"additionalProperties":false})),
+        ("search_memories", "Search memory summaries in the current Git repository. Supply the client's current working directory as cwd. Defaults to the best 5 summaries. Semantic hits are candidates; verify the current conclusion and source evidence before answering. Identical retrieval text is grouped per repository. Keyword and ID modes work offline; vector failures fall back to local keywords. Query embeddings are cached before credentials are accessed. Read sections, evidence, or full content on demand.", json!({"type":"object","properties":{"query":{"type":"string","description":"Search question, literal identifier, or exact memory ID"},"mode":{"type":"string","enum":["auto","keyword","id"],"default":"auto"},"groupOf":{"type":"string","description":"Memory ID whose duplicate group should be expanded; mutually exclusive with query"},"offset":{"type":"integer","minimum":0,"default":0},"includeHistorical":{"type":"boolean","default":false,"description":"Include superseded and withdrawn memories"},"cwd":{"type":"string","description":"Client's current Git working directory"},"repository":{"type":"string","description":"Explicit repository ID, exact name, or Git remote URL to override cwd"},"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}},"oneOf":[{"required":["query"],"not":{"required":["groupOf"]}},{"required":["groupOf"],"not":{"required":["query"]}}],"additionalProperties":false})),
         ("list_memory_sections", "List Markdown headings and evidence source counts. Supply the evidence section to page source IDs, sessions and turns.", json!({"type":"object","properties":{"id":{"type":"string","description":"Memory ID from search results"},"section":{"type":"string","description":"原文依据 or its section ID to page source metadata"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}},"required":["id"],"additionalProperties":false})),
         ("read_memory", "Read a requested section, exact source evidence, or full Markdown body. Default mode section reads 结论. Use section IDs from list_memory_sections for duplicate headings. Reads local Markdown directly.", json!({"type":"object","properties":{"id":{"type":"string"},"mode":{"type":"string","enum":["section","evidence","full"],"default":"section"},"section":{"type":"string","description":"Heading title or section ID; used by section mode, defaults to 结论"},"sourceId":{"type":"string","description":"Source ID from the evidence directory; only for evidence mode"}},"required":["id"],"additionalProperties":false})),
     ].into_iter().map(|(name,description,schema)| Tool::new(name,description,schema.as_object().unwrap().clone()).with_annotations(ToolAnnotations::new().read_only(true).destructive(false).idempotent(true).open_world(false))).collect()

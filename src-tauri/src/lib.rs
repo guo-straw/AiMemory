@@ -34,7 +34,8 @@ use std::{
     },
 };
 use storage::{
-    MemoryGraph, MemoryInput, MemoryRecord, MemorySummary, Repository, RepositoryInput, Vault,
+    FileChange, FileView, MemoryGraph, MemoryInput, MemoryRecord, MemoryScope, MemoryStateChange,
+    MemorySummary, ReconcileCandidate, ReconcileSelection, Repository, RepositoryInput, Vault,
     Workspace,
 };
 use tauri::{Manager, State};
@@ -165,13 +166,15 @@ async fn repository_delete(id: String, state: State<'_, AppState>) -> Result<Wor
 async fn memory_search(
     repository_id: Option<String>,
     query: String,
+    scope: Option<MemoryScope>,
     state: State<'_, AppState>,
 ) -> Result<Vec<MemorySummary>, String> {
     let vault = state.vault.lock().map_err(|e| e.to_string())?;
-    let mut memories = vault
-        .as_ref()
-        .ok_or("请先打开记忆库")?
-        .search(repository_id.as_deref(), &query)?;
+    let mut memories = vault.as_ref().ok_or("请先打开记忆库")?.search_in(
+        repository_id.as_deref(),
+        &query,
+        scope,
+    )?;
     if let Some(pipeline) = state.pipeline.lock().map_err(|e| e.to_string())?.as_ref() {
         for memory in &mut memories {
             pipeline.annotate(memory)?;
@@ -282,6 +285,48 @@ async fn memory_save(
         pipeline.annotate(&mut memory.summary)?;
     }
     Ok(memory)
+}
+
+#[tauri::command]
+async fn memory_change_state(
+    id: String,
+    revision: String,
+    change: MemoryStateChange,
+    state: State<'_, AppState>,
+) -> Result<MemoryRecord, String> {
+    let mut vault = state.vault.lock().map_err(|e| e.to_string())?;
+    let mut memory = vault
+        .as_mut()
+        .ok_or("请先打开记忆库")?
+        .change_state(&id, &revision, change)?;
+    if let Some(pipeline) = state.pipeline.lock().map_err(|e| e.to_string())?.as_ref() {
+        pipeline.annotate(&mut memory.summary)?;
+    }
+    Ok(memory)
+}
+
+#[tauri::command]
+async fn memory_reconcile_preview(
+    repository_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ReconcileCandidate>, String> {
+    let vault = state.vault.lock().map_err(|e| e.to_string())?;
+    vault
+        .as_ref()
+        .ok_or("请先打开记忆库")?
+        .preview_reconciliation(repository_id.as_deref())
+}
+
+#[tauri::command]
+async fn memory_reconcile_apply(
+    selections: Vec<ReconcileSelection>,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let mut vault = state.vault.lock().map_err(|e| e.to_string())?;
+    vault
+        .as_mut()
+        .ok_or("请先打开记忆库")?
+        .apply_reconciliation(&selections)
 }
 
 #[tauri::command]
@@ -445,23 +490,28 @@ struct TransferApplyResult {
 async fn transfer_export(
     kind: transfer::TransferKind,
     path: String,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<String, String> {
-    let path = Path::new(&path);
-    match kind {
-        transfer::TransferKind::Memories => {
-            let vault = state.vault.lock().map_err(|error| error.to_string())?;
-            transfer::export_memories(path, vault.as_ref().ok_or("请先打开记忆库")?)
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let path = Path::new(&path);
+        match kind {
+            transfer::TransferKind::Memories => {
+                let vault = state.vault.lock().map_err(|error| error.to_string())?;
+                transfer::export_memories(path, vault.as_ref().ok_or("请先打开记忆库")?)
+            }
+            transfer::TransferKind::Config => {
+                let settings = state.settings.lock().map_err(|error| error.to_string())?;
+                let theme = theme::load(&state.data_directory)?;
+                transfer::export_config(path, settings.config(), &theme)
+            }
+            transfer::TransferKind::Theme => {
+                transfer::export_theme(path, &theme::load(&state.data_directory)?)
+            }
         }
-        transfer::TransferKind::Config => {
-            let settings = state.settings.lock().map_err(|error| error.to_string())?;
-            let theme = theme::load(&state.data_directory)?;
-            transfer::export_config(path, settings.config(), &theme)
-        }
-        transfer::TransferKind::Theme => {
-            transfer::export_theme(path, &theme::load(&state.data_directory)?)
-        }
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -478,27 +528,29 @@ async fn theme_import(path: String) -> Result<theme::ThemeConfig, String> {
 async fn transfer_preview(
     kind: transfer::TransferKind,
     path: String,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<transfer::ImportPreview, String> {
-    let config = state
-        .settings
-        .lock()
-        .map_err(|error| error.to_string())?
-        .config()
-        .clone();
-    let theme = theme::load(&state.data_directory)?;
-    let vault = state.vault.lock().map_err(|error| error.to_string())?;
-    state
-        .transfers
-        .lock()
-        .map_err(|error| error.to_string())?
-        .preview(
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let config = state
+            .settings
+            .lock()
+            .map_err(|error| error.to_string())?
+            .config()
+            .clone();
+        let theme = theme::load(&state.data_directory)?;
+        let vault = state.vault.lock().map_err(|error| error.to_string())?;
+        let mut transfers = state.transfers.lock().map_err(|error| error.to_string())?;
+        transfers.preview(
             kind,
             Path::new(&path),
             vault.as_ref().ok_or("请先打开记忆库")?,
             &config,
             &theme,
         )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -514,9 +566,11 @@ async fn transfer_discard(token: String, state: State<'_, AppState>) -> Result<(
 #[tauri::command]
 async fn transfer_apply(
     token: String,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<TransferApplyResult, String> {
-    apply_transfer(&state, &token)
+    tokio::task::spawn_blocking(move || apply_transfer(&app.state::<AppState>(), &token))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn apply_transfer(state: &AppState, token: &str) -> Result<TransferApplyResult, String> {
@@ -647,6 +701,49 @@ async fn archive_retry(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn file_list(state: State<'_, AppState>) -> Result<Vec<FileView>, String> {
+    let vault = state.vault.lock().map_err(|e| e.to_string())?;
+    vault.as_ref().ok_or("请先打开记忆库")?.list_files()
+}
+
+#[tauri::command]
+async fn file_change(
+    id: String,
+    revision: String,
+    change: FileChange,
+    state: State<'_, AppState>,
+) -> Result<MemoryRecord, String> {
+    let mut vault = state.vault.lock().map_err(|e| e.to_string())?;
+    let mut record = vault
+        .as_mut()
+        .ok_or("请先打开记忆库")?
+        .change_file(&id, &revision, change)?;
+    if let Some(pipeline) = state.pipeline.lock().map_err(|e| e.to_string())?.as_ref() {
+        pipeline.annotate(&mut record.summary)?;
+    }
+    Ok(record)
+}
+
+#[tauri::command]
+async fn file_open(
+    file_id: String,
+    version_id: Option<String>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let path = {
+        let vault = state.vault.lock().map_err(|e| e.to_string())?;
+        vault
+            .as_ref()
+            .ok_or("请先打开记忆库")?
+            .file_path(&file_id, version_id.as_deref())?
+    };
+    app.opener()
+        .open_path(path.display().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn memory_open_file(
     id: String,
     app: tauri::AppHandle,
@@ -756,7 +853,13 @@ pub fn run() {
             memory_read,
             memory_save,
             memory_adopt_suggestion,
+            memory_change_state,
+            memory_reconcile_preview,
+            memory_reconcile_apply,
             memory_open_file,
+            file_list,
+            file_change,
+            file_open,
             settings_get,
             settings_save,
             theme_get,

@@ -293,23 +293,14 @@ impl Pipeline {
 
     pub fn archive_topics(&self, turn: &CodexTurn) -> Result<Vec<ArchiveTopic>, String> {
         let repositories = turn.repositories();
-        let text = format!(
-            "{} {} {}",
-            turn.user_text,
-            turn.assistant_text,
-            repositories
-                .iter()
-                .flat_map(|repository| &repository.files)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        let keywords = KeywordQuery::new(&text);
+        let user = KeywordQuery::new(&turn.user_text);
+        let assistant = KeywordQuery::new(&turn.assistant_text);
         let mut statement = self.db.prepare(
             "SELECT m.id,m.title,m.summary,m.tags,m.markdown,m.repository_id,
                     (SELECT json_group_array(path) FROM memory_index.memory_code_paths p WHERE p.memory_id=m.id),
                     EXISTS(SELECT 1 FROM memory_index.memory_sources s WHERE s.memory_id=m.id),
-                    EXISTS(SELECT 1 FROM memory_index.memory_sources s WHERE s.memory_id=m.id AND s.session_id=?1)
+                    EXISTS(SELECT 1 FROM memory_index.memory_sources s WHERE s.memory_id=m.id AND s.session_id=?1),
+                    json_extract(m.memory_state,'$.retentionState') IS 'forgotten'
              FROM memory_index.memories m ORDER BY m.updated_at DESC,m.id"
         ).map_err(|e| e.to_string())?;
         let rows = statement
@@ -324,13 +315,24 @@ impl Pipeline {
                     row.get::<_, String>(6)?,
                     row.get::<_, bool>(7)?,
                     row.get::<_, bool>(8)?,
+                    row.get::<_, bool>(9)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         let mut candidates = Vec::new();
         for row in rows {
-            let (id, title, summary, tags, markdown, repository_id, paths, archived, same_session) =
-                row.map_err(|e| e.to_string())?;
+            let (
+                id,
+                title,
+                summary,
+                tags,
+                markdown,
+                repository_id,
+                paths,
+                archived,
+                same_session,
+                forgotten,
+            ) = row.map_err(|e| e.to_string())?;
             let code_paths: Vec<String> =
                 serde_json::from_str(&paths).map_err(|e| e.to_string())?;
             let repository = repositories
@@ -342,12 +344,23 @@ impl Pipeline {
                     .filter(|path| repository.files.contains(path))
                     .count()
             });
-            let score = shared_code * 1000
-                + keywords.score(
-                    &title.to_lowercase(),
-                    &format!("{summary} {tags} {markdown}").to_lowercase(),
-                );
-            if repository.is_some() || same_session || score > 0 {
+            let current_title = title.to_lowercase();
+            let current_text = format!("{summary} {tags}").to_lowercase();
+            let scope_match = repository.is_some() || same_session;
+            let subject = user.score(&current_title, &current_text) * 3
+                + assistant.score(&current_title, &current_text) * 2;
+            let supporting_text = user.score("", &markdown.to_lowercase()).min(8);
+            let exact = if user.literal_match(&current_title) || user.literal_match(&current_text) {
+                80
+            } else {
+                0
+            };
+            let score = subject
+                + exact
+                + supporting_text
+                + shared_code.min(3) * 8
+                + usize::from(same_session) * 4;
+            if scope_match || score > 0 {
                 candidates.push((
                     ArchiveTopic {
                         id,
@@ -355,10 +368,11 @@ impl Pipeline {
                         summary,
                         repository_id,
                         code_paths,
-                        can_update: archived && repository.is_some(),
+                        can_update: archived && repository.is_some() && !forgotten,
+                        forgotten,
                     },
                     score,
-                    repository.is_some() || same_session,
+                    scope_match,
                 ));
             }
         }
@@ -505,6 +519,7 @@ impl Pipeline {
             }
         }
         let source = ArchiveSource {
+            completed_at: Some(turn.completed_at.clone()),
             source_id: turn.source_id.clone(),
             session_id: turn.session_id.clone(),
             turn_id: turn.turn_id.clone(),
@@ -512,6 +527,7 @@ impl Pipeline {
             message_role: None,
         };
         let mut written = 0;
+        let mut replacements = Vec::new();
         for (index, extracted, repository) in plans {
             if excluded.contains(&ids[index]) {
                 continue;
@@ -522,6 +538,7 @@ impl Pipeline {
             })?;
             let id = &ids[index];
             let mut memory = extracted.clone();
+            memory.related_ids.extend(memory.supersedes.iter().cloned());
             memory.related_ids.extend(
                 memory
                     .related_indices
@@ -547,7 +564,6 @@ impl Pipeline {
             });
             memory.related_ids.sort();
             memory.related_ids.dedup();
-            written += 1;
             let mut source = source.clone();
             source.message_role = Some(
                 if turn.user_text.contains(&memory.evidence) {
@@ -559,7 +575,27 @@ impl Pipeline {
             );
             if let Some(id) = &memory.target_id {
                 let baseline = self.archive_baseline(id)?;
-                vault.extend_archive(id, &repository.id, &memory, &source, baseline.as_deref())?;
+                let saved = vault.extend_archive(
+                    id,
+                    &repository.id,
+                    &memory,
+                    &source,
+                    baseline.as_deref(),
+                )?;
+                if !saved
+                    .evidence_sources
+                    .iter()
+                    .any(|origin| origin.source_id == source.source_id)
+                {
+                    continue;
+                }
+                written += 1;
+                replacements.extend(
+                    memory
+                        .supersedes
+                        .iter()
+                        .map(|old| (old.clone(), id.clone())),
+                );
                 self.db
                     .execute(
                         "UPDATE archive_memories SET source_id=?2 WHERE memory_id=?1",
@@ -577,6 +613,13 @@ impl Pipeline {
             let markdown = format!(
                 "## 结论\n\n{}\n\n## 详细说明\n\n{}\n\n## 原文依据\n\n{quote}\n",
                 memory.summary, memory.details
+            );
+            written += 1;
+            replacements.extend(
+                memory
+                    .supersedes
+                    .iter()
+                    .map(|old| (old.clone(), id.clone())),
             );
             vault.save_archive(
                 &id,
@@ -604,6 +647,7 @@ impl Pipeline {
                 },
                 &source,
                 &memory.code_paths,
+                Some(&memory),
             )?;
             self.db
                 .execute(
@@ -611,6 +655,9 @@ impl Pipeline {
                     params![id, turn.source_id],
                 )
                 .map_err(|e| e.to_string())?;
+        }
+        for (previous, current) in replacements {
+            vault.reconcile_archive(&previous, &current, &turn.completed_at)?;
         }
         Ok(written)
     }

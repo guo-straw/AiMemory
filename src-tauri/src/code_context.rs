@@ -41,6 +41,44 @@ pub(crate) fn collect_tool_paths(input: &str, cwd: &str, paths: &mut BTreeSet<Pa
     }
 }
 
+pub(crate) fn collect_written_paths(
+    tool: &str,
+    input: &str,
+    cwd: &str,
+    paths: &mut BTreeSet<PathBuf>,
+) {
+    if tool.ends_with("apply_patch") {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(input) {
+            if let Some(value) = json.get("patch").and_then(serde_json::Value::as_str) {
+                collect_written_paths(tool, value, cwd, paths);
+                return;
+            }
+        }
+        let writes = input
+            .lines()
+            .filter(|line| {
+                line.starts_with("*** Add File: ")
+                    || line.starts_with("*** Update File: ")
+                    || line.starts_with("*** Move to: ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        collect_paths(&writes, cwd, paths);
+    } else if matches!(
+        tool.rsplit('.').next(),
+        Some("write_file" | "Write" | "Edit")
+    ) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(input) {
+            if let Some(path) = ["path", "file_path", "filePath"]
+                .iter()
+                .find_map(|key| json.get(key).and_then(serde_json::Value::as_str))
+            {
+                collect_paths(&format!("[file](<{path}>)"), cwd, paths);
+            }
+        }
+    }
+}
+
 pub(crate) fn collect_paths(text: &str, cwd: &str, paths: &mut BTreeSet<PathBuf>) {
     let text = text.replace("\\n", "\n").replace("\\\"", "\"");
     let mut candidates = Vec::new();

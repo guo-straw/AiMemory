@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import type { MemoryGraph, MemoryInput, MemoryRecord, MemorySummary, Repository, RepositoryInput, Workspace } from './types';
+import type { FileChange, FileView, MemoryGraph, MemoryInput, MemoryRecord, MemoryScope, MemoryStateChange, MemorySummary, ReconcileCandidate, ReconcileSelection, Repository, RepositoryInput, Workspace } from './types';
 import type { AppSettings, SettingsInput, ServiceInput, ConnectionTest, ArchiveStatus } from './types';
 import type { SearchRequest, SearchResponse, McpInfo, McpHttpStatus, MemoryAccess, AppUpdateResult, UpdateInstaller } from './types';
 
@@ -28,8 +28,8 @@ export function repositoryDelete(id: string): Promise<Workspace> {
   return invoke('repository_delete', { id });
 }
 
-export function memorySearch(repositoryId: string | null, query: string): Promise<MemorySummary[]> {
-  return invoke('memory_search', { repositoryId, query });
+export function memorySearch(repositoryId: string | null, query: string, scope?: MemoryScope): Promise<MemorySummary[]> {
+  return invoke('memory_search', { repositoryId, query, scope });
 }
 
 export function memoryRead(id: string): Promise<MemoryRecord> {
@@ -44,8 +44,28 @@ export function memorySave(input: MemoryInput): Promise<MemoryRecord> {
   return invoke('memory_save', { input });
 }
 
+export function memoryChangeState(id: string, revision: string, change: MemoryStateChange): Promise<MemoryRecord> {
+  return invoke('memory_change_state', { id, revision, change });
+}
+
 export function memoryAdoptSuggestion(id: string, sourceId: string, revision: string): Promise<MemoryRecord> {
   return invoke('memory_adopt_suggestion', { id, sourceId, revision });
+}
+
+export function fileList(): Promise<FileView[]> {
+  return invoke('file_list');
+}
+
+export function changeMemoryFile(id: string, revision: string, change: FileChange): Promise<MemoryRecord> {
+  return invoke('file_change', { id, revision, change });
+}
+
+export function openAttachment(fileId: string, versionId: string | null): Promise<void> {
+  return invoke('file_open', { fileId, versionId });
+}
+
+export function chooseAttachment(): Promise<string | null> {
+  return open({ directory: false, multiple: false, title: '选择关联文件' });
 }
 
 export async function chooseWorkspace(migrate = false): Promise<string | null> {
@@ -138,4 +158,12 @@ export async function downloadAppUpdate(installer: UpdateInstaller, token: strin
 
 export function openAppUpdate(): Promise<void> {
   return invoke('app_update_open');
+}
+
+export function previewReconciliation(repositoryId: string | null): Promise<ReconcileCandidate[]> {
+  return invoke('memory_reconcile_preview', { repositoryId });
+}
+
+export function applyReconciliation(selections: ReconcileSelection[]): Promise<number> {
+  return invoke('memory_reconcile_apply', { selections });
 }

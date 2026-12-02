@@ -341,6 +341,7 @@ async fn http_offline_groups_manual_conclusions_and_paged_source_evidence_share_
         })
         .unwrap();
     let source = |n: usize| ArchiveSource {
+        completed_at: None,
         source_id: format!("source-{n}"),
         session_id: format!("session-{n}"),
         turn_id: format!("turn-{n}"),
@@ -367,6 +368,7 @@ async fn http_offline_groups_manual_conclusions_and_paged_source_evidence_share_
             ),
             &source(1),
             &[],
+            None,
         )
         .unwrap();
     let raw = fs::read_to_string(&first.summary.path)
@@ -398,6 +400,7 @@ async fn http_offline_groups_manual_conclusions_and_paged_source_evidence_share_
                 ),
                 &source(n + 10),
                 &[],
+                None,
             )
             .unwrap();
     }
@@ -638,3 +641,5 @@ async fn http_offline_groups_manual_conclusions_and_paged_source_evidence_share_
         .await;
     assert_eq!(local["structuredContent"]["remoteRequests"], 0);
 }
+
+mod version_029;

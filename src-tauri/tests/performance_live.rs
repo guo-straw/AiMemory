@@ -368,6 +368,7 @@ async fn search(
                 query: query.query.clone(),
                 repository_id: Some(repository.id.clone()),
                 limit: None,
+                include_historical: false,
             },
             service,
         )

@@ -1,4 +1,7 @@
+use self::files::AttachmentLink;
+pub use self::files::{Attachment, FileChange, FileView};
 use crate::memory_markdown::{self, conclusion, excerpt, EvidenceSource, Suggestion};
+use crate::model_api::{ArchivePriority, ConclusionChange, ExtractedMemory};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -48,6 +51,105 @@ pub struct MemorySummary {
     pub path: String,
     pub embedding_status: String,
     pub embedding_error: Option<String>,
+    #[serde(flatten)]
+    pub state: MemoryState,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Reference,
+    #[default]
+    Normal,
+    Important,
+    Core,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Owner {
+    #[default]
+    Auto,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionState {
+    #[default]
+    Active,
+    Forgotten,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConclusionState {
+    #[default]
+    Current,
+    Superseded,
+    Withdrawn,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MemoryState {
+    #[serde(rename = "priorityOwner", alias = "priority_owner")]
+    pub priority_owner: Owner,
+    pub priority: Priority,
+    #[serde(rename = "priorityReason", alias = "priority_reason")]
+    pub priority_reason: Option<String>,
+    #[serde(rename = "retentionState", alias = "retention_state")]
+    pub retention_state: RetentionState,
+    #[serde(rename = "retentionOwner", alias = "retention_owner")]
+    pub retention_owner: Owner,
+    #[serde(rename = "retentionReason", alias = "retention_reason")]
+    pub retention_reason: Option<String>,
+    #[serde(rename = "retentionChangedAt", alias = "retention_changed_at")]
+    pub retention_changed_at: Option<String>,
+    #[serde(rename = "conclusionState", alias = "conclusion_state")]
+    pub conclusion_state: ConclusionState,
+    #[serde(rename = "conclusionAsOf", alias = "conclusion_as_of")]
+    pub conclusion_as_of: Option<String>,
+    #[serde(rename = "supersededBy", alias = "superseded_by")]
+    pub superseded_by: Option<String>,
+    #[serde(rename = "attachmentCount")]
+    pub attachment_count: usize,
+}
+
+impl MemoryState {
+    fn from_meta(meta: &Mapping) -> Result<Self, String> {
+        let mut state: Self =
+            serde_yaml_ng::from_value(Value::Mapping(meta.clone())).map_err(|e| e.to_string())?;
+        if state.priority == Priority::Core {
+            state.priority_owner = Owner::Manual;
+        }
+        Ok(state)
+    }
+
+    pub fn forgotten(&self) -> bool {
+        self.retention_state == RetentionState::Forgotten
+    }
+
+    pub fn current(&self) -> bool {
+        self.conclusion_state == ConclusionState::Current
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryScope {
+    #[default]
+    Current,
+    Historical,
+    Forgotten,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryStateChange {
+    SetPriority { priority: Priority },
+    Forget,
+    Restore { priority: Option<Priority> },
 }
 
 #[derive(Debug, Serialize)]
@@ -55,6 +157,7 @@ pub struct MemorySummary {
 pub struct MemoryGraph {
     pub nodes: Vec<MemorySummary>,
     pub edges: Vec<MemoryGraphEdge>,
+    pub files: Vec<files::FileManifest>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -62,6 +165,14 @@ pub struct MemoryGraph {
 pub struct MemoryGraphEdge {
     pub source: String,
     pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<AttachmentEdge>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentEdge {
+    pub version_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -79,6 +190,9 @@ pub struct MemoryRecord {
     pub suggestions: Vec<Suggestion>,
     pub evidence_sources: Vec<EvidenceSource>,
     pub current_conclusion: String,
+    pub attachments: Vec<Attachment>,
+    #[serde(skip)]
+    file_links: Vec<AttachmentLink>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +211,8 @@ pub struct MemoryInput {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ArchiveSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
     pub source_id: String,
     pub session_id: String,
     pub turn_id: String,
@@ -133,7 +249,7 @@ impl Vault {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(error) => return Err(error.to_string()),
             };
-        let db = Connection::open(internal.join("index.sqlite")).map_err(|e| e.to_string())?;
+        let mut db = Connection::open(internal.join("index.sqlite")).map_err(|e| e.to_string())?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS memories (
@@ -147,7 +263,12 @@ impl Vault {
                 PRIMARY KEY(from_id, to_id));
             CREATE INDEX IF NOT EXISTS relations_target ON relations(to_id);
             CREATE TABLE IF NOT EXISTS memory_inputs (memory_id TEXT PRIMARY KEY, content TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS memory_sources (memory_id TEXT NOT NULL, source_id TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(memory_id,source_id));",
+            CREATE TABLE IF NOT EXISTS memory_sources (memory_id TEXT NOT NULL, source_id TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(memory_id,source_id));
+            CREATE TABLE IF NOT EXISTS registered_files (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS memory_file_links (
+                memory_id TEXT NOT NULL, file_id TEXT NOT NULL, source_id TEXT NOT NULL,
+                is_current INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(memory_id,file_id,source_id)
+            );",
         )
         .map_err(|e| e.to_string())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS memory_code_paths (memory_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(memory_id,path));
@@ -156,9 +277,23 @@ impl Vault {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        if version < 1 {
-            db.execute_batch("UPDATE memories SET revision=''; PRAGMA user_version=1;")
+        if version < 2 {
+            let upgrade = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| e.to_string())?;
+            let version: i64 = upgrade
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            if version < 2 {
+                upgrade
+                    .execute_batch(
+                        "ALTER TABLE memories ADD COLUMN memory_state TEXT NOT NULL DEFAULT '{}';
+                     UPDATE memories SET revision='';
+                     PRAGMA user_version=2;",
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            upgrade.commit().map_err(|e| e.to_string())?;
         }
         let mut vault = Self {
             root,
@@ -306,6 +441,7 @@ impl Vault {
                 "DELETE FROM memory_inputs WHERE memory_id=?1",
                 "DELETE FROM memory_sources WHERE memory_id=?1",
                 "DELETE FROM memory_code_paths WHERE memory_id=?1",
+                "DELETE FROM memory_file_links WHERE memory_id=?1",
                 "DELETE FROM memories WHERE id=?1",
             ] {
                 transaction
@@ -322,7 +458,7 @@ impl Vault {
         let existing = {
             let mut statement = self
                 .db
-                .prepare("SELECT path,id,revision,markdown,source FROM memories")
+                .prepare("SELECT path,id,revision,markdown,source,memory_state FROM memories")
                 .map_err(|e| e.to_string())?;
             let rows = statement
                 .query_map([], |r| {
@@ -333,6 +469,7 @@ impl Vault {
                             r.get::<_, String>(2)?,
                             r.get::<_, String>(3)?,
                             r.get::<_, Option<String>>(4)?,
+                            state_row(r)?,
                         ),
                     ))
                 })
@@ -342,7 +479,9 @@ impl Vault {
         };
         let mut paths = Vec::new();
         markdown_files(&self.root, &mut paths)?;
-        paths.sort();
+        paths.sort_by_cached_key(|path| {
+            (!existing.contains_key(path.to_string_lossy().as_ref()), path.clone())
+        });
         let mut records = Vec::new();
         let mut ids = BTreeSet::new();
         self.warnings.clear();
@@ -350,7 +489,7 @@ impl Vault {
             let result = (|| {
                 let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
                 let previous = existing.get(&path.display().to_string());
-                if let Some((id, revision, _, _)) = previous {
+                if let Some((id, revision, _, _, _)) = previous {
                     if blake3::hash(raw.as_bytes()).to_hex().as_str() == revision
                         && ids.insert(id.clone())
                     {
@@ -358,17 +497,26 @@ impl Vault {
                     }
                 }
                 let mut document = parse_document_text(&raw)?;
+                let declared_id = field(&document.meta, "id");
+                if let Some(id) = declared_id.as_ref().filter(|id| ids.contains(*id)) {
+                    self.warnings.push(format!(
+                        "重复记忆 ID {id}，已跳过 {}",
+                        path.display()
+                    ));
+                    return Ok(None);
+                }
                 let moved = if previous.is_none() {
-                    field(&document.meta, "id").and_then(|id| {
+                    declared_id.and_then(|id| {
                         existing.iter().find(|(old_path, entry)| {
-                            entry.0 == id && Path::new(old_path).starts_with(&self.root)
+                            let old_path = Path::new(old_path);
+                            entry.0 == id && old_path.starts_with(&self.root) && !old_path.is_file()
                         })
                     })
                 } else {
                     None
                 };
                 let observed = previous.or_else(|| moved.map(|(_, entry)| entry));
-                if let Some((_, _, old, source)) = observed.filter(|entry| {
+                if let Some((_, _, old, source, state)) = observed.filter(|entry| {
                     !entry.1.is_empty() && (entry.1 != document.revision || moved.is_some())
                 }) {
                     if field(&document.meta, "codex_source_id").is_some()
@@ -385,6 +533,24 @@ impl Vault {
                             );
                         }
                         set(&mut document.meta, "conclusion_owner", &"manual")?;
+                    }
+                    if conclusion(old) != conclusion(&document.markdown) {
+                        set(
+                            &mut document.meta,
+                            "conclusion_as_of",
+                            &Utc::now().to_rfc3339(),
+                        )?;
+                        set(
+                            &mut document.meta,
+                            "conclusion_state",
+                            &ConclusionState::Current,
+                        )?;
+                        document.meta.remove("superseded_by");
+                    }
+                    let priority = MemoryState::from_meta(&document.meta)?.priority;
+                    if priority != state.priority {
+                        set(&mut document.meta, "priority_owner", &Owner::Manual)?;
+                        document.meta.remove("priority_reason");
                     }
                     let event = moved
                         .map(|(old_path, _)| {
@@ -418,7 +584,7 @@ impl Vault {
         }
         let changed: BTreeSet<_> = records.iter().map(|(r, _)| r.summary.id.as_str()).collect();
         let transaction = self.db.transaction().map_err(|e| e.to_string())?;
-        for (id, _, _, _) in existing.values() {
+        for (id, _, _, _, _) in existing.values() {
             if !ids.contains(id) || changed.contains(id.as_str()) {
                 transaction
                     .execute("DELETE FROM memories WHERE id=?1", [id])
@@ -432,6 +598,7 @@ impl Vault {
                 transaction
                     .execute("DELETE FROM memory_sources WHERE memory_id=?1", [id])
                     .map_err(|e| e.to_string())?;
+                files::index_links(&transaction, id, &[])?;
                 transaction
                     .execute("DELETE FROM memory_code_paths WHERE memory_id=?1", [id])
                     .map_err(|e| e.to_string())?;
@@ -441,11 +608,12 @@ impl Vault {
             index_record(&transaction, record, related)?;
         }
         transaction.commit().map_err(|e| e.to_string())?;
+        self.refresh_file_index()?;
         self.persist_repositories()
     }
 
     pub fn rebuild(&mut self) -> Result<(), String> {
-        self.db.execute_batch("DELETE FROM relations; DELETE FROM memories; DELETE FROM memory_inputs; DELETE FROM memory_sources; DELETE FROM memory_code_paths;").map_err(|e| e.to_string())?;
+        self.db.execute_batch("DELETE FROM relations; DELETE FROM memories; DELETE FROM memory_inputs; DELETE FROM memory_sources; DELETE FROM memory_code_paths; DELETE FROM memory_file_links; DELETE FROM registered_files;").map_err(|e| e.to_string())?;
         self.refresh()
     }
 
@@ -454,7 +622,16 @@ impl Vault {
         repository_id: Option<&str>,
         query: &str,
     ) -> Result<Vec<MemorySummary>, String> {
-        let mut statement = self.db.prepare("SELECT id,repository_id,title,summary,kind,tags,updated_at,path,markdown FROM memories WHERE (?1 IS NULL OR repository_id=?1) ORDER BY updated_at DESC,id").map_err(|e| e.to_string())?;
+        self.search_in(repository_id, query, None)
+    }
+
+    pub fn search_in(
+        &self,
+        repository_id: Option<&str>,
+        query: &str,
+        scope: Option<MemoryScope>,
+    ) -> Result<Vec<MemorySummary>, String> {
+        let mut statement = self.db.prepare("SELECT id,repository_id,title,summary,kind,tags,updated_at,path,markdown,memory_state FROM memories WHERE (?1 IS NULL OR repository_id=?1) ORDER BY updated_at DESC,id").map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([repository_id], |r| {
                 Ok((summary_row(r)?, r.get::<_, String>(8)?))
@@ -464,6 +641,15 @@ impl Vault {
         let mut hits = Vec::new();
         for row in rows {
             let (summary, markdown) = row.map_err(|e| e.to_string())?;
+            let visible = match scope {
+                None => true,
+                Some(MemoryScope::Current) => !summary.state.forgotten() && summary.state.current(),
+                Some(MemoryScope::Historical) => !summary.state.forgotten(),
+                Some(MemoryScope::Forgotten) => summary.state.forgotten(),
+            };
+            if !visible {
+                continue;
+            }
             let title = summary.title.to_lowercase();
             let text = format!(
                 "{} {} {} {}",
@@ -487,7 +673,40 @@ impl Vault {
     }
 
     pub fn graph(&self) -> Result<MemoryGraph, String> {
-        let mut statement = self.db.prepare("SELECT id,repository_id,title,summary,kind,tags,updated_at,path FROM memories ORDER BY id").map_err(|e| e.to_string())?;
+        let mut graph = self.complete_memory_graph()?;
+        graph.nodes.retain(|memory| !memory.state.forgotten());
+        let ids: BTreeSet<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+        graph.edges.retain(|edge| {
+            ids.contains(edge.source.as_str()) && ids.contains(edge.target.as_str())
+        });
+        if ids.is_empty() {
+            return Ok(graph);
+        }
+        for file in self.list_files()? {
+            let mut attached = false;
+            for memory in file
+                .memories
+                .into_iter()
+                .filter(|memory| ids.contains(memory.id.as_str()))
+            {
+                graph.edges.push(MemoryGraphEdge {
+                    source: memory.id,
+                    target: file.manifest.id.clone(),
+                    attachment: Some(AttachmentEdge {
+                        version_id: memory.version_id,
+                    }),
+                });
+                attached = true;
+            }
+            if attached {
+                graph.files.push(file.manifest);
+            }
+        }
+        Ok(graph)
+    }
+
+    fn complete_memory_graph(&self) -> Result<MemoryGraph, String> {
+        let mut statement = self.db.prepare("SELECT id,repository_id,title,summary,kind,tags,updated_at,path,memory_state FROM memories ORDER BY id").map_err(|e| e.to_string())?;
         let nodes = statement
             .query_map([], summary_row)
             .map_err(|e| e.to_string())?
@@ -509,16 +728,21 @@ impl Vault {
                 Ok(MemoryGraphEdge {
                     source: row.get(0)?,
                     target: row.get(1)?,
+                    attachment: None,
                 })
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        Ok(MemoryGraph { nodes, edges })
+        Ok(MemoryGraph {
+            nodes,
+            edges,
+            files: Vec::new(),
+        })
     }
 
     pub fn memories_for_session(&self, session: &str) -> Result<Vec<MemorySummary>, String> {
-        self.db.prepare("SELECT DISTINCT m.id,m.repository_id,m.title,m.summary,m.kind,m.tags,m.updated_at,m.path FROM memories m JOIN memory_sources s ON s.memory_id=m.id WHERE s.session_id=?1 ORDER BY m.updated_at DESC")
+        self.db.prepare("SELECT DISTINCT m.id,m.repository_id,m.title,m.summary,m.kind,m.tags,m.updated_at,m.path,m.memory_state FROM memories m JOIN memory_sources s ON s.memory_id=m.id WHERE s.session_id=?1 ORDER BY m.updated_at DESC")
             .map_err(|e|e.to_string())?.query_map([session], summary_row).map_err(|e|e.to_string())?
             .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
     }
@@ -531,10 +755,13 @@ impl Vault {
             .map_err(|e| e.to_string())?
             .ok_or("未找到这条记忆，请刷新记忆库")?;
         let document = parse_document(&PathBuf::from(&path))?;
-        let mut record = self.db.query_row("SELECT id,repository_id,title,summary,kind,tags,updated_at,path FROM memories WHERE id=?1", [id], summary_row).map_err(|e| e.to_string())?;
+        let mut record = self.db.query_row("SELECT id,repository_id,title,summary,kind,tags,updated_at,path,memory_state FROM memories WHERE id=?1", [id], summary_row).map_err(|e| e.to_string())?;
         record.title = field(&document.meta, "title")
             .unwrap_or_else(|| title_from_markdown(&document.markdown, &PathBuf::from(&path)));
         record.summary = excerpt(&document.markdown);
+        let file_links = files::links(&document.meta)?;
+        record.state = MemoryState::from_meta(&document.meta)?;
+        record.state.attachment_count = files::attachment_count(&file_links);
         let mut statement = self.db.prepare("SELECT to_id FROM relations WHERE from_id=?1 UNION SELECT from_id FROM relations WHERE to_id=?1").map_err(|e| e.to_string())?;
         let related = statement
             .query_map([id], |r| r.get::<_, String>(0))
@@ -556,6 +783,13 @@ impl Vault {
             suggestions,
             evidence_sources,
             summary: record,
+            attachments: file_links
+                .iter()
+                .filter(|link| link.current)
+                .cloned()
+                .map(|link| self.attachment_view(link))
+                .collect(),
+            file_links,
             markdown: document.markdown,
             source: field(&document.meta, "source"),
             related_ids: related,
@@ -566,7 +800,63 @@ impl Vault {
     }
 
     pub fn save(&mut self, input: MemoryInput) -> Result<MemoryRecord, String> {
-        self.save_document(input, None, None, None)
+        self.save_document(input, None, None, None, None)
+    }
+
+    pub fn change_state(
+        &mut self,
+        id: &str,
+        revision: &str,
+        change: MemoryStateChange,
+    ) -> Result<MemoryRecord, String> {
+        let record = self.read(id)?;
+        if record.revision != revision {
+            return Err("记忆已更新，请重新读取后操作".into());
+        }
+        let path = Path::new(&record.summary.path);
+        let mut document = parse_document(path)?;
+        let now = Utc::now().to_rfc3339();
+        let event = match change {
+            MemoryStateChange::SetPriority { priority } => {
+                if record.summary.state.priority == priority
+                    && record.summary.state.priority_owner == Owner::Manual
+                {
+                    return Ok(record);
+                }
+                set_manual_priority(&mut document.meta, priority)?;
+                "人工设定优先级"
+            }
+            MemoryStateChange::Forget | MemoryStateChange::Restore { .. } => {
+                let forget = matches!(change, MemoryStateChange::Forget);
+                if record.summary.state.forgotten() == forget {
+                    return Ok(record);
+                }
+                let (state, event) = match change {
+                    MemoryStateChange::Forget => (RetentionState::Forgotten, "人工遗忘"),
+                    MemoryStateChange::Restore { priority: Some(priority) }
+                        if priority != record.summary.state.priority =>
+                    {
+                        set_manual_priority(&mut document.meta, priority)?;
+                        (RetentionState::Active, "人工恢复并设定优先级")
+                    }
+                    _ => (RetentionState::Active, "人工恢复"),
+                };
+                set(&mut document.meta, "retention_state", &state)?;
+                set(&mut document.meta, "retention_owner", &Owner::Manual)?;
+                set(&mut document.meta, "retention_reason", &event)?;
+                set(&mut document.meta, "retention_changed_at", &now)?;
+                event
+            }
+        };
+        set(&mut document.meta, "updated_at", &now)?;
+        self.persist_document(
+            id,
+            path,
+            &document.meta,
+            &document.markdown,
+            Some(revision),
+            event,
+        )
     }
 
     pub fn adopt_suggestion(
@@ -597,6 +887,21 @@ impl Vault {
             ),
         );
         set(&mut document.meta, "conclusion_owner", &"manual")?;
+        set(
+            &mut document.meta,
+            "conclusion_as_of",
+            &Utc::now().to_rfc3339(),
+        )?;
+        let mut statuses: BTreeMap<String, ConclusionState> =
+            meta_map(&document.meta, "suggested_conclusion_states")?;
+        let state = statuses.remove(source_id).unwrap_or_default();
+        if statuses.is_empty() {
+            document.meta.remove("suggested_conclusion_states");
+        } else {
+            set(&mut document.meta, "suggested_conclusion_states", &statuses)?;
+        }
+        set(&mut document.meta, "conclusion_state", &state)?;
+        document.meta.remove("superseded_by");
         set(&mut document.meta, "updated_at", &Utc::now().to_rfc3339())?;
         self.persist_document(
             id,
@@ -614,6 +919,7 @@ impl Vault {
         input: MemoryInput,
         source: &ArchiveSource,
         code_paths: &[String],
+        extraction: Option<&ExtractedMemory>,
     ) -> Result<MemoryRecord, String> {
         let exists = self
             .db
@@ -626,7 +932,7 @@ impl Vault {
         if exists {
             return self.read(id);
         }
-        self.save_document(input, Some(id), Some(source), Some(code_paths))
+        self.save_document(input, Some(id), Some(source), Some(code_paths), extraction)
     }
 
     pub fn memories_for_code(
@@ -693,12 +999,71 @@ impl Vault {
                 )?;
             }
         }
+        let state = MemoryState::from_meta(&document.meta)?;
+        if state.forgotten() {
+            return self.read(id);
+        }
+        let priority_changed = apply_auto_priority(&mut document.meta, memory)?;
+        let files_changed = self.capture_archive_files(
+            repository_id,
+            &mut document.meta,
+            source,
+            &memory.file_paths,
+        )?;
         let owner = conclusion_owner(&document);
         let previous = conclusion(&document.markdown).unwrap_or("");
         let mut markdown = document.markdown.clone();
-        if previous != memory.summary.trim() {
-            if owner == "auto" {
+        let transition = match memory.conclusion_change {
+            Some(ConclusionChange::Current) => Some(ConclusionState::Current),
+            Some(ConclusionChange::Withdrawn) => Some(ConclusionState::Withdrawn),
+            _ => None,
+        };
+        let state_changed = transition.is_some_and(|new_state| state.conclusion_state != new_state);
+        let older_source = state
+            .conclusion_as_of
+            .as_deref()
+            .zip(source.completed_at.as_deref())
+            .and_then(|(current, source)| {
+                Some((
+                    DateTime::parse_from_rfc3339(current).ok()?,
+                    DateTime::parse_from_rfc3339(source).ok()?,
+                ))
+            })
+            .is_some_and(|(current, source)| source < current);
+        let needs_review =
+            memory.conclusion_change == Some(ConclusionChange::NeedsReview) || older_source;
+        let replacement = previous != memory.summary.trim()
+            && memory.conclusion_change != Some(ConclusionChange::Unchanged);
+        if !memory.file_paths.is_empty()
+            && !files_changed
+            && !priority_changed
+            && !replacement
+            && !state_changed
+            && !needs_review
+            && memory.details.trim().is_empty()
+            && document.markdown.contains(&memory.evidence)
+            && includes_all(&strings(&document.meta, "tags")?, &memory.tags)
+            && includes_all(&strings(&document.meta, "code_paths")?, &memory.code_paths)
+            && includes_all(
+                &strings(&document.meta, "related_ids")?,
+                &memory.related_ids,
+            )
+        {
+            return self.read(id);
+        }
+        if replacement
+            || state_changed
+            || memory.conclusion_change == Some(ConclusionChange::NeedsReview)
+        {
+            if owner == "auto" && !needs_review {
                 markdown = memory_markdown::replace_conclusion(&markdown, &memory.summary);
+                set(
+                    &mut document.meta,
+                    "conclusion_state",
+                    &transition.unwrap_or(ConclusionState::Current),
+                )?;
+                set(&mut document.meta, "conclusion_as_of", &source.completed_at)?;
+                document.meta.remove("superseded_by");
                 markdown = memory_markdown::record_change(
                     &markdown,
                     previous,
@@ -719,6 +1084,12 @@ impl Vault {
                         .to_string(),
                 )?;
             } else {
+                if let Some(ConclusionState::Withdrawn) = transition {
+                    let mut statuses: BTreeMap<String, ConclusionState> =
+                        meta_map(&document.meta, "suggested_conclusion_states")?;
+                    statuses.insert(source.source_id.clone(), ConclusionState::Withdrawn);
+                    set(&mut document.meta, "suggested_conclusion_states", &statuses)?;
+                }
                 markdown = memory_markdown::append_section(
                     &markdown,
                     "待采用建议",
@@ -789,6 +1160,7 @@ impl Vault {
         archive_id: Option<&str>,
         source: Option<&ArchiveSource>,
         code_paths: Option<&[String]>,
+        extraction: Option<&ExtractedMemory>,
     ) -> Result<MemoryRecord, String> {
         validate_memory(&input)?;
         let mut body = input.markdown.clone();
@@ -839,6 +1211,17 @@ impl Vault {
                 let path = PathBuf::from(existing.summary.path);
                 let mut document = parse_document(&path)?;
                 let owner = if conclusion(&body) != conclusion(&document.markdown) {
+                    set(
+                        &mut document.meta,
+                        "conclusion_as_of",
+                        &Utc::now().to_rfc3339(),
+                    )?;
+                    set(
+                        &mut document.meta,
+                        "conclusion_state",
+                        &ConclusionState::Current,
+                    )?;
+                    document.meta.remove("superseded_by");
                     if let Some(old) = conclusion(&document.markdown) {
                         body = memory_markdown::record_change(
                             &body,
@@ -867,6 +1250,9 @@ impl Vault {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         if !meta.contains_key(Value::String("created_at".into())) {
             set(&mut meta, "created_at", &now)?;
+            if source.is_none() {
+                set(&mut meta, "conclusion_as_of", &now)?;
+            }
         }
         set(&mut meta, "id", &id)?;
         set(&mut meta, "repository_id", &repository.id)?;
@@ -883,6 +1269,17 @@ impl Vault {
         }
         if let Some(source) = source {
             set(&mut meta, "codex_source_id", &source.source_id)?;
+            if let Some(time) = &source.completed_at {
+                set(&mut meta, "codex_completed_at", time)?;
+                set(&mut meta, "conclusion_as_of", time)?;
+            }
+            if let Some(memory) = extraction {
+                apply_auto_priority(&mut meta, memory)?;
+                self.capture_archive_files(&repository.id, &mut meta, source, &memory.file_paths)?;
+                if memory.conclusion_change == Some(ConclusionChange::Withdrawn) {
+                    set(&mut meta, "conclusion_state", &ConclusionState::Withdrawn)?;
+                }
+            }
             set(&mut meta, "codex_session_id", &source.session_id)?;
             set(&mut meta, "codex_turn_id", &source.turn_id)?;
             set(&mut meta, "codex_message_role", &source.message_role)?;
@@ -1003,6 +1400,9 @@ impl Vault {
                 .unwrap_or_default()
         });
         let related = strings(&document.meta, "related_ids")?;
+        let file_links = files::links(&document.meta)?;
+        let mut state = MemoryState::from_meta(&document.meta)?;
+        state.attachment_count = files::attachment_count(&file_links);
         let record = MemoryRecord {
             current_conclusion: conclusion(&document.markdown)
                 .map(str::to_owned)
@@ -1025,7 +1425,10 @@ impl Vault {
                 path: path.display().to_string(),
                 embedding_status: "unconfigured".into(),
                 embedding_error: None,
+                state,
             },
+            attachments: Vec::new(),
+            file_links,
             markdown: document.markdown,
             related_ids: related.clone(),
             outgoing_related_ids: related.clone(),
@@ -1055,6 +1458,7 @@ pub(crate) struct KeywordQuery {
     query: String,
     terms: BTreeSet<String>,
     literals: Vec<String>,
+    versions: BTreeSet<String>,
 }
 
 impl KeywordQuery {
@@ -1077,9 +1481,14 @@ impl KeywordQuery {
             })
             .map(|s| s.to_lowercase())
             .collect();
+        let versions: BTreeSet<String> = identifiers
+            .iter()
+            .filter_map(|token| version_token(token))
+            .collect();
         let query = query.trim().to_lowercase();
         let mut terms: BTreeSet<String> = query.split_whitespace().map(str::to_string).collect();
         terms.extend(identifiers.iter().map(|s| s.to_lowercase()));
+        terms.extend(versions.iter().cloned());
         let chars: Vec<_> = query.chars().collect();
         for pair in chars.windows(2) {
             if pair.iter().all(|c| ('\u{4e00}'..='\u{9fff}').contains(c)) {
@@ -1090,6 +1499,7 @@ impl KeywordQuery {
             query,
             terms,
             literals,
+            versions,
         }
     }
 
@@ -1112,9 +1522,68 @@ impl KeywordQuery {
         self.literals.iter().any(|token| text.contains(token))
     }
 
+    pub(crate) fn has_versions(&self) -> bool {
+        !self.versions.is_empty()
+    }
+
+    pub(crate) fn version_matches(&self, text: &str) -> bool {
+        self.versions.is_empty()
+            || text
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+                .filter_map(version_token)
+                .any(|version| self.versions.contains(&version))
+    }
+
+    pub(crate) fn exact_basis(&self, text: &str) -> Option<&'static str> {
+        if self.versions.len() > 1 {
+            return None;
+        }
+        if let Some(version) = version_token(&self.query) {
+            return text
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+                .filter_map(version_token)
+                .any(|token| token == version)
+                .then_some("version");
+        }
+        if let [literal] = self.literals.as_slice() {
+            if literal == &self.query
+                && (literal.contains(['/', '\\', '.', '_', '-', ':'])
+                    || literal.chars().any(|c| c.is_ascii_digit())
+                    || literal.chars().any(|c| c.is_ascii_lowercase())
+                        && self.query.chars().count() >= 8)
+            {
+                return exact_identifier(text, literal).then_some("identifier");
+            }
+        }
+        (self.query.chars().count() >= 4 && text.contains(&self.query)).then_some("phrase")
+    }
+
     pub(crate) fn has_literals(&self) -> bool {
         !self.literals.is_empty()
     }
+}
+
+fn version_token(token: &str) -> Option<String> {
+    let token = token.trim_matches('.');
+    let token = token.strip_prefix(['v', 'V']).unwrap_or(token);
+    let mut parts = token.split('.');
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (parts
+        .by_ref()
+        .take(3)
+        .filter(|part| is_number(part))
+        .count()
+        == 3
+        && parts.next().is_none())
+    .then(|| token.to_owned())
+}
+
+fn exact_identifier(text: &str, token: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    text.match_indices(token).any(|(start, _)| {
+        !text[..start].chars().next_back().is_some_and(part)
+            && !text[start + token.len()..].chars().next().is_some_and(part)
+    })
 }
 
 fn index_record(
@@ -1123,9 +1592,10 @@ fn index_record(
     related: &[String],
 ) -> Result<(), String> {
     let s = &record.summary;
+    files::index_links(transaction, &s.id, &record.file_links)?;
     transaction
         .execute(
-            "INSERT INTO memories VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            "INSERT INTO memories VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 s.id,
                 s.repository_id,
@@ -1137,7 +1607,8 @@ fn index_record(
                 s.updated_at,
                 record.markdown,
                 record.source,
-                record.revision
+                record.revision,
+                serde_json::to_string(&s.state).map_err(|e| e.to_string())?,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1186,10 +1657,55 @@ fn conclusion_owner(document: &Document) -> String {
     }
 }
 
+fn meta_map<T: serde::de::DeserializeOwned + Default>(
+    meta: &Mapping,
+    key: &str,
+) -> Result<T, String> {
+    meta.get(key)
+        .cloned()
+        .map(serde_yaml_ng::from_value)
+        .transpose()
+        .map(|value| value.unwrap_or_default())
+        .map_err(|e| e.to_string())
+}
+
+fn includes_all(existing: &[String], requested: &[String]) -> bool {
+    requested.iter().all(|item| existing.contains(item))
+}
+
+fn set_manual_priority(meta: &mut Mapping, priority: Priority) -> Result<(), String> {
+    set(meta, "priority", &priority)?;
+    set(meta, "priority_owner", &Owner::Manual)?;
+    meta.remove("priority_reason");
+    Ok(())
+}
+
+fn apply_auto_priority(meta: &mut Mapping, memory: &ExtractedMemory) -> Result<bool, String> {
+    let Some(priority) = memory.priority else {
+        return Ok(false);
+    };
+    let before = MemoryState::from_meta(meta)?;
+    if before.priority_owner == Owner::Manual {
+        return Ok(false);
+    }
+    let priority = match priority {
+        ArchivePriority::Reference => Priority::Reference,
+        ArchivePriority::Normal => Priority::Normal,
+        ArchivePriority::Important => Priority::Important,
+    };
+    if priority == before.priority && memory.priority_reason == before.priority_reason {
+        return Ok(false);
+    }
+    set(meta, "priority", &priority)?;
+    set(meta, "priority_reason", &memory.priority_reason)?;
+    Ok(true)
+}
+
 fn archive_sources(meta: &Mapping) -> Result<Vec<ArchiveSource>, String> {
     let mut sources = Vec::new();
     if let Some(source_id) = field(meta, "codex_source_id") {
         sources.push(ArchiveSource {
+            completed_at: field(meta, "codex_completed_at"),
             source_id,
             session_id: field(meta, "codex_session_id").unwrap_or_default(),
             turn_id: field(meta, "codex_turn_id").unwrap_or_default(),
@@ -1234,6 +1750,15 @@ fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemorySummary> {
         path: row.get(7)?,
         embedding_status: "unconfigured".into(),
         embedding_error: None,
+        state: state_row(row)?,
+    })
+}
+
+pub(crate) fn state_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryState> {
+    let index = row.as_ref().column_index("memory_state")?;
+    let raw: String = row.get(index)?;
+    serde_json::from_str(&raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
     })
 }
 
@@ -1340,6 +1865,9 @@ fn parse_document_text(raw: &str) -> Result<Document, String> {
     Err("Markdown 元数据缺少结束分隔线".into())
 }
 
+mod files;
+mod reconcile;
+pub use reconcile::{ReconcileCandidate, ReconcileSelection};
 pub mod transfer;
 
 fn markdown_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {

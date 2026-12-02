@@ -85,6 +85,7 @@ async fn archive_acceptance(
             assistant_text: (*assistant).into(),
             session_path: root.join("turns.jsonl").display().to_string(),
             code_repositories: Vec::new(),
+            produced_files: Default::default(),
         };
         pipeline
             .ingest(
@@ -248,6 +249,7 @@ async fn independent_holdout_and_real_archive_actions() {
                         source: Some("独立合成留出集".into()),
                     },
                     &ArchiveSource {
+                        completed_at: None,
                         source_id: format!("source-{id}"),
                         session_id: format!("session-{id}"),
                         turn_id: "turn-1".into(),
@@ -255,6 +257,7 @@ async fn independent_holdout_and_real_archive_actions() {
                         message_role: Some("user".into()),
                     },
                     &[],
+                    None,
                 )
                 .unwrap();
         }
@@ -308,8 +311,14 @@ async fn independent_holdout_and_real_archive_actions() {
         })
         .unwrap();
     let client = Client::start(&config, &root, &project).await;
+    let baseline_root = run.join("baseline-v1");
+    copy_vault(&root, &baseline_root);
+    rusqlite::Connection::open(baseline_root.join(".aimemory/index.sqlite"))
+        .unwrap()
+        .execute_batch("ALTER TABLE memories DROP COLUMN memory_state; PRAGMA user_version=1;")
+        .unwrap();
     let baseline = BaselineClient::start(
-        &root,
+        &baseline_root,
         crate::config::ServiceCredentials {
             base_url: service.base_url.clone(),
             model: service.model.clone(),

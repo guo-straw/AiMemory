@@ -284,6 +284,7 @@ fn request(query: &str, repository: Option<&Repository>) -> SearchRequest {
         mode: Default::default(),
         group_of: None,
         offset: None,
+        include_historical: false,
         query: query.into(),
         repository_id: repository.map(|repository| repository.id.clone()),
         limit: None,
@@ -686,7 +687,7 @@ fn benchmark_index(root: &Path, count: usize, dimensions: usize, key: &str) {
                 value.to_le_bytes()
             })
             .collect();
-        memory_transaction.execute("INSERT INTO memories VALUES(?1,'benchmark',?2,?3,?4,'技术决策','[\"轮询\"]','2026-11-21T00:00:00Z','## 结论\n任务轮询。',NULL,'revision')",params![id,format!("{index}.md"),title,summary]).unwrap();
+        memory_transaction.execute("INSERT INTO memories (id,repository_id,path,title,summary,kind,tags,updated_at,markdown,source,revision) VALUES(?1,'benchmark',?2,?3,?4,'技术决策','[\"轮询\"]','2026-11-21T00:00:00Z','## 结论\n任务轮询。',NULL,'revision')",params![id,format!("{index}.md"),title,summary]).unwrap();
         vector_transaction.execute("INSERT INTO embeddings(memory_id,input_hash,service_key,content,status,vector,dimensions) VALUES(?1,?2,?3,?4,'ready',?5,?6)",params![id,hash,key,content,vector,dimensions as i64]).unwrap();
     }
     memory_transaction.commit().unwrap();
@@ -709,6 +710,7 @@ async fn benchmark_1000_and_10000() {
             mode: Default::default(),
             group_of: None,
             offset: None,
+            include_historical: false,
             query: "性能验收查询".into(),
             repository_id: Some("benchmark".into()),
             limit: None,
@@ -721,7 +723,7 @@ async fn benchmark_1000_and_10000() {
 
         let snapshot_engine = SearchEngine::open(root.path()).unwrap();
         let snapshot_started = Instant::now();
-        let snapshot = snapshot_engine.snapshot(&key).unwrap();
+        let snapshot = snapshot_engine.snapshot(&key, false).unwrap();
         let cold_snapshot_ms = snapshot_started.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(snapshot.entries.len(), count);
         drop(snapshot);
@@ -755,4 +757,55 @@ async fn benchmark_1000_and_10000() {
             assert!(p95 < 200.0, "Local search P95 target exceeded: {p95:.2} ms");
         }
     }
+}
+
+#[tokio::test]
+async fn explicit_version_and_current_match_precede_priority() {
+    use crate::storage::{MemoryStateChange, Priority};
+    let root = fixture();
+    let mut vault = Vault::open(root.path()).unwrap();
+    let mut pipeline = Pipeline::open(root.path()).unwrap();
+    let repo = repository(&mut vault, "version-scope");
+    let key = "fixture";
+    let relevant = ready_memory(
+        &mut vault,
+        &mut pipeline,
+        &repo,
+        "KnowTrace 0.2.3 已发布",
+        vec![1.0, 0.0],
+        key,
+    );
+    let unrelated = ready_memory(
+        &mut vault,
+        &mut pipeline,
+        &repo,
+        "KnowTrace 0.2.8 已发布",
+        vec![1.0, 0.0],
+        key,
+    );
+    vault
+        .change_state(
+            &unrelated.summary.id,
+            &unrelated.revision,
+            MemoryStateChange::SetPriority {
+                priority: Priority::Core,
+            },
+        )
+        .unwrap();
+    let engine = SearchEngine::open(root.path()).unwrap();
+    let query = SearchRequest {
+        query: "v0.2.3".into(),
+        mode: SearchMode::Keyword,
+        repository_id: Some(repo.id),
+        ..Default::default()
+    };
+    let result = engine
+        .search_with(query, None, || {
+            panic!("offline search cannot ask for credentials")
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.results.len(), 1);
+    assert_eq!(result.results[0].memory.id, relevant.summary.id);
+    assert_eq!(result.results[0].match_tier, MatchTier::Strong);
 }

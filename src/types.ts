@@ -16,6 +16,17 @@ export interface RepositoryInput {
   remote: string;
 }
 
+export type MemoryPriority = 'core' | 'important' | 'normal' | 'reference';
+export type MemoryScope = 'current' | 'historical' | 'forgotten';
+export type MemoryStateChange =
+  | { action: 'set_priority'; priority: MemoryPriority }
+  | { action: 'forget' }
+  | { action: 'restore'; priority?: MemoryPriority };
+
+export const PRIORITY_LABELS: Record<MemoryPriority, string> = {
+  core: '核心', important: '重要', normal: '常规', reference: '参考',
+};
+
 export interface MemorySummary {
   id: string;
   repositoryId: string;
@@ -27,6 +38,17 @@ export interface MemorySummary {
   path: string;
   embeddingStatus: 'unconfigured' | 'pending' | 'processing' | 'ready' | 'failed';
   embeddingError: string | null;
+  priority: MemoryPriority;
+  priorityOwner: 'manual' | 'auto';
+  priorityReason: string | null;
+  retentionState: 'active' | 'forgotten';
+  retentionOwner: 'manual' | 'auto';
+  retentionReason: string | null;
+  retentionChangedAt: string | null;
+  conclusionState: 'current' | 'superseded' | 'withdrawn';
+  conclusionAsOf: string | null;
+  supersededBy: string | null;
+  attachmentCount: number;
 }
 
 export interface MemoryRecord extends MemorySummary {
@@ -40,7 +62,47 @@ export interface MemoryRecord extends MemorySummary {
   conclusionOwner: 'auto' | 'manual';
   suggestions: { sourceId: string; summary: string }[];
   evidenceSources: EvidenceSource[];
+  attachments: Attachment[];
 }
+
+export interface Attachment {
+  fileId: string;
+  versionId: string | null;
+  name: string;
+  originalPath: string;
+  backupPath: string | null;
+  capturedAt: string | null;
+  linkedAt: string;
+  sourceId: string | null;
+  available: boolean;
+  error: string | null;
+}
+
+export interface FileVersion {
+  id: string;
+  size: number;
+  capturedAt: string;
+}
+
+export interface FileManifest {
+  id: string;
+  name: string;
+  repositoryId: string;
+  originalPath: string;
+  latestVersionId: string | null;
+  lastCapturedAt: string | null;
+  versions: FileVersion[];
+}
+
+export interface FileView extends FileManifest {
+  memories: { id: string; title: string; forgotten: boolean; versionId: string | null; sourceId: string | null; unreadable: string | null }[];
+}
+
+export type FileChange =
+  | { action: 'add'; path: string }
+  | { action: 'link'; fileId: string; versionId: string }
+  | { action: 'unlink'; fileId: string }
+  | { action: 'retry'; fileId: string; sourceId: string | null };
 
 export interface EvidenceSource {
   sourceId: string;
@@ -56,11 +118,13 @@ export interface EvidenceSource {
 export interface MemoryGraphEdge {
   source: string;
   target: string;
+  attachment?: { versionId: string | null };
 }
 
 export interface MemoryGraph {
   nodes: MemorySummary[];
   edges: MemoryGraphEdge[];
+  files?: FileManifest[];
 }
 
 export interface MemoryInput {
@@ -166,6 +230,7 @@ export interface SearchRequest {
   mode?: 'auto' | 'keyword' | 'id';
   groupOf?: string;
   offset?: number;
+  includeHistorical?: boolean;
 }
 
 export interface SearchHit extends MemorySummary {
@@ -173,9 +238,12 @@ export interface SearchHit extends MemorySummary {
   groupCount: number;
   matchedSections: { title: string; status: 'current' | 'historical' | 'suggested' }[];
   matchesHistoryOnly: boolean;
+  matchTier: 'strong' | 'candidate';
+  matchBasis: string[];
 }
 
 export interface SearchResponse {
+  resultStatus: 'matched' | 'candidates_only' | 'no_match';
   results: SearchHit[];
   queryVectorCached: boolean;
   queryUsageReported: boolean;
@@ -236,4 +304,23 @@ export interface UpdateInstaller {
   assetId: number;
   name: string;
   size: number;
+}
+
+export interface ReconcileSelection {
+  previousId: string;
+  currentId: string;
+  previousRevision: string;
+  currentRevision: string;
+}
+
+export interface ReconcileCandidate extends ReconcileSelection {
+  previousTitle: string;
+  currentTitle: string;
+  previousConclusion: string;
+  currentConclusion: string;
+  previousEvidence: EvidenceSource[];
+  currentEvidence: EvidenceSource[];
+  previousAsOf: string | null;
+  currentAsOf: string | null;
+  canForget: boolean;
 }

@@ -187,6 +187,7 @@ fn turn() -> CodexTurn {
         assistant_text: "页面卸载时清理计时器。".into(),
         session_path: "/sessions/session.jsonl".into(),
         code_repositories: Vec::new(),
+        produced_files: Default::default(),
     }
 }
 
@@ -443,4 +444,78 @@ async fn deepseek_test_and_extraction_use_its_chat_parameters() {
         assert_eq!(request.body["thinking"]["type"], "disabled");
         assert!(request.body.get("max_completion_tokens").is_none());
     }
+}
+
+#[tokio::test]
+async fn file_candidates_only_send_paths_and_only_selected_candidates_become_snapshots() {
+    use crate::{pipeline::Pipeline, storage::Vault};
+    use std::{fs, path::Path};
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().canonicalize().unwrap().join("flow preview.svg");
+    let unrelated = root.path().join("only-read.svg");
+    fs::write(&file, b"<svg>fixture-bytes-never-sent</svg>").unwrap();
+    fs::write(&unrelated, b"<svg/>").unwrap();
+    let mut turn = turn();
+    turn.cwd = root.path().display().to_string();
+    turn.session_path = root.path().join("test-turn.jsonl").display().to_string();
+    turn.repository_remote = Some("https://example.invalid/fixture/design.git".into());
+    turn.user_text = format!("归档流程设计 [示意图](<{}>)。", file.display());
+    turn.assistant_text = "确认保留流程图作为设计依据。".into();
+    let path = file.display().to_string();
+    let make_response = |file: &str| {
+        let extracted = json!({"memories":[{
+            "op":"create", "target_id":null, "title":"流程设计", "kind":"工作记录",
+            "summary":"以流程图作为设计依据。","details":"",
+            "evidence":"确认保留流程图作为设计依据。","file_paths":[file]
+        }]});
+        json!({"choices":[{"finish_reason":"stop","message":{"content":extracted.to_string()}}]})
+    };
+    let (service, requests) = serve_responses(vec![
+        (200, make_response(&path)),
+        (200, make_response(&unrelated.display().to_string())),
+    ]);
+    let extraction = chat_extract(&service, &turn, &[]).await.unwrap();
+    let valid = requests.recv().unwrap().body;
+    let payload: Value =
+        serde_json::from_str(valid["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["file_candidates"], json!([path]));
+    assert!(!valid.to_string().contains("fixture-bytes-never-sent"));
+    let rejected = chat_extract(&service, &turn, &[]).await.unwrap_err();
+    assert!(rejected.to_string().contains("候选"));
+    requests.recv().unwrap();
+
+    let vault_path = root.path().join("vault");
+    let mut vault = Vault::open(&vault_path).unwrap();
+    let mut pipeline = Pipeline::open(&vault_path).unwrap();
+    pipeline
+        .ingest(
+            Path::new(&turn.session_path),
+            &Default::default(),
+            std::slice::from_ref(&turn),
+        )
+        .unwrap();
+    pipeline.mark_extracting(&turn.source_id).unwrap();
+    pipeline
+        .extraction_complete(&turn.source_id, &extraction)
+        .unwrap();
+    pipeline.materialize(&mut vault).unwrap();
+    let listed = vault.search(None, "").unwrap();
+    assert_eq!(listed.len(), 1);
+    let current = crate::mcp::read_memory(
+        &vault,
+        crate::mcp::ReadMemoryRequest {
+            id: listed[0].id.clone(),
+            mode: crate::mcp::ReadMode::Section,
+            section: None,
+            source_id: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(current.attachments.len(), 1);
+    let snapshot = current.attachments[0].backup_path.as_ref().unwrap();
+    assert!(Path::new(snapshot).starts_with(&vault.root));
+    assert_eq!(
+        fs::read(snapshot).unwrap(),
+        b"<svg>fixture-bytes-never-sent</svg>"
+    );
 }

@@ -1,11 +1,301 @@
 use super::*;
 
 #[test]
+fn refreshing_duplicate_ids_preserves_indexed_path_and_both_files() {
+    let root = fixture();
+    let primary = root.path().join("z-current.md");
+    let duplicate = root.path().join("a-copy.md");
+    let active = "---\nid: ARC-duplicate\n---\n## 结论\n\n当前内容。\n";
+    let other = "---\nid: ARC-duplicate\n---\n## 结论\n\n另一份内容。\n";
+    fs::write(&primary, active).unwrap();
+    let mut vault = Vault::open(root.path()).unwrap();
+    fs::write(&duplicate, other).unwrap();
+
+    for _ in 0..2 {
+        vault.refresh().unwrap();
+        assert_eq!(vault.workspace().unwrap().warnings.len(), 1);
+        assert_eq!(
+            vault.read("ARC-duplicate").unwrap().current_conclusion,
+            "当前内容。"
+        );
+        assert_eq!(fs::read_to_string(&primary).unwrap(), active);
+        assert_eq!(fs::read_to_string(&duplicate).unwrap(), other);
+    }
+}
+
+#[tokio::test]
+async fn upgrading_and_rebuilding_preserves_state_and_mcp_hides_forgotten_content() {
+    let root = fixture();
+    let mut vault = Vault::open(root.path()).unwrap();
+    let repo = add_repository(&mut vault, "memory-state");
+    let id = "ARC-priority-state";
+    let path = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(&repo.id)
+        .join("legacy.md");
+    let legacy = format!("---\nid: {id}\ntitle: 任务进度约定\nconclusion_owner: manual\n---\n## 结论\n\n原有结论。\n");
+    fs::write(&path, &legacy).unwrap();
+    vault.refresh().unwrap();
+    vault
+        .db
+        .execute_batch("ALTER TABLE memories DROP COLUMN memory_state; PRAGMA user_version=1;")
+        .unwrap();
+    drop(vault);
+
+    let mut vault = Vault::open(root.path()).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+    let record = vault.read(id).unwrap();
+    assert_eq!(record.conclusion_owner, "manual");
+    assert!(record.summary.state.conclusion_as_of.is_none());
+    assert_eq!(record.summary.state.priority, Priority::Normal);
+    let revised = legacy.replace(
+        "conclusion_owner: manual",
+        "conclusion_owner: manual\npriority: important",
+    );
+    fs::write(&path, revised).unwrap();
+    vault.refresh().unwrap();
+    let record = vault.read(id).unwrap();
+    assert_eq!(record.summary.state.priority, Priority::Important);
+    assert_eq!(record.summary.state.priority_owner, Owner::Manual);
+    assert!(record.summary.state.conclusion_as_of.is_none());
+    let locked = vault
+        .change_state(
+            id,
+            &record.revision,
+            MemoryStateChange::SetPriority {
+                priority: Priority::Core,
+            },
+        )
+        .unwrap();
+    assert!(vault
+        .change_state(id, &record.revision, MemoryStateChange::Forget)
+        .is_err());
+
+    crate::pipeline::Pipeline::open(root.path()).unwrap();
+    let engine = crate::search::SearchEngine::open(root.path()).unwrap();
+    let request = || crate::search::SearchRequest {
+        query: "任务进度".into(),
+        mode: crate::search::SearchMode::Keyword,
+        ..Default::default()
+    };
+    let exact = || crate::search::SearchRequest {
+        query: id.into(),
+        mode: crate::search::SearchMode::Id,
+        ..Default::default()
+    };
+    let offline = || panic!("offline search cannot call credentials");
+    assert_eq!(
+        engine
+            .search_with(request(), None, offline)
+            .await
+            .unwrap()
+            .results
+            .len(),
+        1
+    );
+    let forgotten = vault
+        .change_state(id, &locked.revision, MemoryStateChange::Forget)
+        .unwrap();
+    assert!(vault.graph().unwrap().nodes.is_empty());
+    assert!(vault
+        .search_in(None, "", Some(MemoryScope::Current))
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        vault
+            .search_in(None, "", Some(MemoryScope::Forgotten))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(vault.memory_package().unwrap().memories.len(), 1);
+    assert!(engine
+        .search_with(request(), None, offline)
+        .await
+        .unwrap()
+        .results
+        .is_empty());
+    assert!(engine
+        .search_with(exact(), None, offline)
+        .await
+        .unwrap()
+        .results
+        .is_empty());
+    assert!(engine
+        .search_with(
+            crate::search::SearchRequest {
+                group_of: Some(id.into()),
+                ..Default::default()
+            },
+            None,
+            offline
+        )
+        .await
+        .is_err());
+    assert!(crate::mcp::list_sections(&vault, id)
+        .unwrap_err()
+        .contains("已遗忘"));
+    assert!(crate::mcp::read_memory(
+        &vault,
+        crate::mcp::ReadMemoryRequest {
+            id: id.into(),
+            mode: crate::mcp::ReadMode::Full,
+            section: None,
+            source_id: None,
+        }
+    )
+    .unwrap_err()
+    .contains("已遗忘"));
+
+    let restored = vault
+        .change_state(
+            id,
+            &forgotten.revision,
+            MemoryStateChange::Restore { priority: None },
+        )
+        .unwrap();
+    assert_eq!(restored.summary.state.priority, Priority::Core);
+    let forgotten = vault
+        .change_state(id, &restored.revision, MemoryStateChange::Forget)
+        .unwrap();
+    vault
+        .change_state(
+            id,
+            &forgotten.revision,
+            MemoryStateChange::Restore {
+                priority: Some(Priority::Important),
+            },
+        )
+        .unwrap();
+    vault.rebuild().unwrap();
+    drop(vault);
+    let vault = Vault::open(root.path()).unwrap();
+    let record = vault.read(id).unwrap();
+    assert!(!record.summary.state.forgotten());
+    assert_eq!(record.summary.state.retention_owner, Owner::Manual);
+    assert_eq!(record.summary.state.priority, Priority::Important);
+    assert_eq!(record.summary.state.priority_owner, Owner::Manual);
+    assert_eq!(record.current_conclusion, "原有结论。");
+    assert!(record.summary.state.conclusion_as_of.is_none());
+    assert_eq!(
+        engine
+            .search_with(request(), None, offline)
+            .await
+            .unwrap()
+            .results
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn archive_priority_is_locked_but_evidence_and_conclusion_can_change() {
+    let root = fixture();
+    let mut vault = Vault::open(root.path()).unwrap();
+    let repo = add_repository(&mut vault, "archive-state");
+    let id = "ARC-archive-state";
+    let source = |n| ArchiveSource {
+        completed_at: Some(format!("2026-12-01T00:00:0{n}Z")),
+        source_id: format!("source-{n}"),
+        session_id: format!("session-{n}"),
+        turn_id: format!("turn-{n}"),
+        input_truncated: false,
+        message_role: Some("user".into()),
+    };
+    let mut update = ExtractedMemory {
+        priority: Some(ArchivePriority::Important),
+        priority_reason: Some("取消后停止轮询".into()),
+        ..Default::default()
+    };
+    let first = vault
+        .save_archive(
+            id,
+            new_memory(
+                &repo,
+                "进度轮询",
+                "## 结论\n\n采用轮询。\n\n## 原文依据\n\n> 采用轮询。\n",
+            ),
+            &source(1),
+            &[],
+            Some(&update),
+        )
+        .unwrap();
+    assert_eq!(first.summary.state.priority, Priority::Important);
+    assert_eq!(first.summary.state.conclusion_as_of, source(1).completed_at);
+    vault
+        .change_state(
+            id,
+            &first.revision,
+            MemoryStateChange::SetPriority {
+                priority: Priority::Core,
+            },
+        )
+        .unwrap();
+    update.priority = Some(ArchivePriority::Reference);
+    update.summary = "讨论是否换成推送。".into();
+    update.evidence = update.summary.clone();
+    update.conclusion_change = Some(ConclusionChange::NeedsReview);
+    let review = vault
+        .extend_archive(id, &repo.id, &update, &source(2), None)
+        .unwrap();
+    assert_eq!(review.current_conclusion, first.current_conclusion);
+    assert_eq!(review.suggestions.len(), 1);
+    assert_eq!(
+        review.summary.state.conclusion_as_of,
+        source(1).completed_at
+    );
+    update.summary = "已撤销轮询决定。".into();
+    update.evidence = update.summary.clone();
+    update.conclusion_change = Some(ConclusionChange::Withdrawn);
+    let withdrawn = vault
+        .extend_archive(id, &repo.id, &update, &source(3), None)
+        .unwrap();
+    assert_eq!(withdrawn.summary.state.priority, Priority::Core);
+    assert_eq!(
+        withdrawn.summary.state.conclusion_state,
+        ConclusionState::Withdrawn
+    );
+    assert_eq!(
+        withdrawn.summary.state.conclusion_as_of,
+        source(3).completed_at
+    );
+    assert_eq!(withdrawn.evidence_sources.len(), 3);
+    assert!(withdrawn.markdown.contains(&first.current_conclusion));
+    crate::pipeline::Pipeline::open(root.path()).unwrap();
+    let engine = crate::search::SearchEngine::open(root.path()).unwrap();
+    let request = |include_historical| crate::search::SearchRequest {
+        query: "进度轮询".into(),
+        mode: crate::search::SearchMode::Keyword,
+        include_historical,
+        ..Default::default()
+    };
+    let offline = || panic!("offline search cannot call credentials");
+    assert!(engine
+        .search_with(request(false), None, offline)
+        .await
+        .unwrap()
+        .results
+        .is_empty());
+    assert_eq!(
+        engine
+            .search_with(request(true), None, offline)
+            .await
+            .unwrap()
+            .results
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn usage_detail_finds_each_archived_memory_once_by_session() {
     let root = fixture();
     let mut vault = Vault::open(root.path()).unwrap();
     let repo = add_repository(&mut vault, "usage-project");
     let source = ArchiveSource {
+        completed_at: None,
         source_id: "codex:usage-session:turn-1".into(),
         session_id: "usage-session".into(),
         turn_id: "turn-1".into(),
@@ -14,15 +304,16 @@ fn usage_detail_finds_each_archived_memory_once_by_session() {
     };
     let input = || new_memory(&repo, "用量来源", "## 结论\n可按会话找到归档。\n");
     vault
-        .save_archive("ARC-usage-source", input(), &source, &[])
+        .save_archive("ARC-usage-source", input(), &source, &[], None)
         .unwrap();
     let followup = ArchiveSource {
+        completed_at: None,
         source_id: "codex:usage-session:turn-2".into(),
         turn_id: "turn-2".into(),
         ..source
     };
     vault
-        .save_archive("ARC-usage-source", input(), &followup, &[])
+        .save_archive("ARC-usage-source", input(), &followup, &[], None)
         .unwrap();
     let found = vault.memories_for_session("usage-session").unwrap();
     assert_eq!(found.len(), 1);
@@ -155,6 +446,7 @@ fn external_conclusion_adoption_and_source_quotes_survive_reopen() {
     let mut vault = Vault::open(root.path()).unwrap();
     let repo = add_repository(&mut vault, "revision-flow");
     let source = |id: &str| ArchiveSource {
+        completed_at: None,
         source_id: format!("source:{id}"),
         session_id: format!("session:{id}"),
         turn_id: id.into(),
@@ -171,6 +463,7 @@ fn external_conclusion_adoption_and_source_quotes_survive_reopen() {
             ),
             &source("1"),
             &[],
+            None,
         )
         .unwrap();
     assert_eq!(first.conclusion_owner, "auto");
@@ -495,15 +788,18 @@ fn graph_uses_indexed_summaries_and_existing_undirected_relations() {
         vec![
             MemoryGraphEdge {
                 source: "A".into(),
-                target: "B".into()
+                target: "B".into(),
+                attachment: None,
             },
             MemoryGraphEdge {
                 source: "A".into(),
-                target: "C".into()
+                target: "C".into(),
+                attachment: None,
             },
             MemoryGraphEdge {
                 source: "B".into(),
-                target: "C".into()
+                target: "C".into(),
+                attachment: None,
             },
         ]
     );
@@ -522,7 +818,8 @@ fn graph_uses_indexed_summaries_and_existing_undirected_relations() {
         refreshed.edges,
         vec![MemoryGraphEdge {
             source: "A".into(),
-            target: "C".into()
+            target: "C".into(),
+            attachment: None,
         }]
     );
 }
@@ -577,6 +874,7 @@ fn archive_followups_preserve_edits_links_and_evidence_and_replay_once() {
     let other = add_repository(&mut vault, "another-repo");
     let related = vault.save(new_memory(&other, "关联", "外部约束")).unwrap();
     let source = |n| ArchiveSource {
+        completed_at: None,
         source_id: format!("codex:s:{n}"),
         session_id: "s".into(),
         turn_id: format!("t{n}"),
@@ -586,7 +884,9 @@ fn archive_followups_preserve_edits_links_and_evidence_and_replay_once() {
     let id = "ARC-update";
     let mut input = new_memory(&repo, "检查更新", "## 结论\n\n支持检查正式版本。\n\n## 详细说明\n\n版本列表来自发布仓库。\n\n## 原文依据\n\n> 检查更新。\n");
     input.related_ids.push(related.summary.id.clone());
-    let first = vault.save_archive(id, input, &source(1), &[]).unwrap();
+    let first = vault
+        .save_archive(id, input, &source(1), &[], None)
+        .unwrap();
     let mut edit = edit_memory(first);
     edit.title = "应用更新（人工命名）".into();
     edit.markdown = edit
@@ -687,4 +987,311 @@ fn archive_followups_preserve_edits_links_and_evidence_and_replay_once() {
     assert_eq!(followups[0].turn_id, "t2");
     assert!(followups[0].input_truncated);
     assert_eq!(vault.read(&related.summary.id).unwrap().related_ids, [id]);
+}
+
+#[test]
+fn snapshots_preserve_original_versions_for_each_memory_and_source() {
+    let root = fixture();
+    let files = fixture();
+    let path = files.path().join("原型.op");
+    fs::write(&path, b"original\0bytes").unwrap();
+    let mut vault = Vault::open(root.path()).unwrap();
+    let first_repo = add_repository(&mut vault, "snapshots");
+    let second_repo = add_repository(&mut vault, "shared-snapshots");
+    let source = |n| ArchiveSource {
+        completed_at: Some(format!("2026-12-01T00:00:0{n}Z")),
+        source_id: format!("file-source-{n}"),
+        session_id: "file-session".into(),
+        turn_id: format!("turn-{n}"),
+        input_truncated: false,
+        message_role: Some("user".into()),
+    };
+    let mut extraction = ExtractedMemory {
+        file_paths: vec![path.canonicalize().unwrap().display().to_string()],
+        summary: "已保存设计。".into(),
+        evidence: "已保存设计。".into(),
+        ..Default::default()
+    };
+    let input = |repo: &Repository| {
+        new_memory(
+            repo,
+            "设计稿",
+            "## 结论\n\n已保存设计。\n\n## 原文依据\n\n> 已保存设计。\n",
+        )
+    };
+    let a = vault
+        .save_archive(
+            "ARC-file-a",
+            input(&first_repo),
+            &source(1),
+            &[],
+            Some(&extraction),
+        )
+        .unwrap();
+    let b = vault
+        .save_archive(
+            "ARC-file-b",
+            input(&second_repo),
+            &source(2),
+            &[],
+            Some(&extraction),
+        )
+        .unwrap();
+    assert_eq!(a.summary.state.attachment_count, 1);
+    assert_eq!(a.attachments[0].file_id, b.attachments[0].file_id);
+    assert_eq!(a.attachments[0].version_id, b.attachments[0].version_id);
+    assert_eq!(vault.list_files().unwrap()[0].manifest.versions.len(), 1);
+    let repeated = vault
+        .extend_archive(&a.summary.id, &first_repo.id, &extraction, &source(5), None)
+        .unwrap();
+    assert_eq!(repeated.revision, a.revision);
+    assert_eq!(repeated.evidence_sources.len(), 1);
+
+    fs::write(&path, b"updated\0bytes").unwrap();
+    let a = vault
+        .extend_archive("ARC-file-a", &first_repo.id, &extraction, &source(3), None)
+        .unwrap();
+    assert_eq!(vault.list_files().unwrap()[0].manifest.versions.len(), 2);
+    fs::remove_file(&path).unwrap();
+    let latest = crate::mcp::read_memory(
+        &vault,
+        crate::mcp::ReadMemoryRequest {
+            id: a.summary.id.clone(),
+            mode: crate::mcp::ReadMode::Section,
+            section: None,
+            source_id: None,
+        },
+    )
+    .unwrap();
+    let historical = crate::mcp::read_memory(
+        &vault,
+        crate::mcp::ReadMemoryRequest {
+            id: a.summary.id.clone(),
+            mode: crate::mcp::ReadMode::Evidence,
+            section: None,
+            source_id: Some(source(1).source_id),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(latest.attachments[0].backup_path.as_ref().unwrap()).unwrap(),
+        b"updated\0bytes"
+    );
+    assert_eq!(
+        fs::read(historical.attachments[0].backup_path.as_ref().unwrap()).unwrap(),
+        b"original\0bytes"
+    );
+    assert_eq!(
+        vault.read(&b.summary.id).unwrap().attachments[0].version_id,
+        historical.attachments[0].version_id
+    );
+    let graph = vault.graph().unwrap();
+    assert_eq!(graph.files.len(), 1);
+    assert_eq!(
+        graph
+            .edges
+            .iter()
+            .filter(|edge| edge.attachment.is_some())
+            .count(),
+        2
+    );
+
+    vault
+        .change_state(&a.summary.id, &a.revision, MemoryStateChange::Forget)
+        .unwrap();
+    assert_eq!(vault.graph().unwrap().edges.len(), 1);
+    vault
+        .change_state(&b.summary.id, &b.revision, MemoryStateChange::Forget)
+        .unwrap();
+    assert!(vault.graph().unwrap().files.is_empty());
+    assert_eq!(vault.list_files().unwrap()[0].manifest.versions.len(), 2);
+
+    let missing = files.path().canonicalize().unwrap().join("补充.svg");
+    extraction.file_paths = vec![missing.display().to_string()];
+    let mut rejected = vault
+        .save_archive(
+            "ARC-file-retry",
+            input(&first_repo),
+            &source(4),
+            &[],
+            Some(&extraction),
+        )
+        .unwrap();
+    assert!(rejected.attachments[0].backup_path.is_none());
+    assert!(rejected.attachments[0].error.is_some());
+    fs::write(&missing, b"<svg />").unwrap();
+    rejected = vault
+        .change_file(
+            &rejected.summary.id,
+            &rejected.revision,
+            FileChange::Retry {
+                file_id: rejected.attachments[0].file_id.clone(),
+                source_id: rejected.attachments[0].source_id.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(rejected.evidence_sources.len(), 1);
+    assert_eq!(
+        fs::read(rejected.attachments[0].backup_path.as_ref().unwrap()).unwrap(),
+        b"<svg />"
+    );
+    vault.rebuild().unwrap();
+    let recovered = vault.read(&rejected.summary.id).unwrap();
+    assert_eq!(
+        recovered.attachments[0].version_id,
+        rejected.attachments[0].version_id
+    );
+}
+
+#[test]
+fn automatic_forgetting_copies_sources_and_versions_and_keeps_independent_history() {
+    let root = fixture();
+    let external = fixture();
+    let design = external.path().join("flow.svg");
+    fs::write(&design, b"<svg/>").unwrap();
+    let revision = "2026-12-01T00:00:00Z";
+    let mut vault = Vault::open(root.path()).unwrap();
+    let repo = add_repository(&mut vault, "reconcile");
+    let source = |id: &str| ArchiveSource {
+        source_id: id.into(),
+        session_id: id.into(),
+        turn_id: id.into(),
+        completed_at: Some(revision.into()),
+        input_truncated: false,
+        message_role: Some("user".into()),
+    };
+    let original = "## 结论\n\n打开备份版本。\n\n## 详细说明\n\n保留原路径。\n\n## 原文依据\n\n> 归档时取快照。\n";
+    let independent = original.replace("保留原路径。", "用户否定过将文件全文上传。");
+    let incoming = original.replace("归档时取快照。", "复核了打开备份的行为。");
+    let extraction = ExtractedMemory {
+        file_paths: vec![design.canonicalize().unwrap().display().to_string()],
+        ..Default::default()
+    };
+    let previous = vault
+        .save_archive(
+            "ARC-old",
+            new_memory(&repo, "文件备份", original),
+            &source("old"),
+            &[],
+            Some(&extraction),
+        )
+        .unwrap();
+    let independent = vault
+        .save_archive(
+            "ARC-independent",
+            new_memory(&repo, "文件备份", &independent),
+            &source("independent"),
+            &[],
+            None,
+        )
+        .unwrap();
+    let current = vault
+        .save_archive(
+            "ARC-successor",
+            new_memory(&repo, "文件备份", &incoming),
+            &source("successor"),
+            &[],
+            None,
+        )
+        .unwrap();
+    vault
+        .reconcile_archive(&independent.summary.id, &current.summary.id, revision)
+        .unwrap();
+    assert!(!vault
+        .read(&independent.summary.id)
+        .unwrap()
+        .summary
+        .state
+        .forgotten());
+    vault
+        .reconcile_archive(&previous.summary.id, &current.summary.id, revision)
+        .unwrap();
+    let old = vault.read(&previous.summary.id).unwrap();
+    assert!(old.summary.state.forgotten());
+    assert_eq!(
+        old.summary.state.conclusion_state,
+        ConclusionState::Superseded
+    );
+    assert_eq!(
+        old.summary.state.superseded_by.as_deref(),
+        Some(current.summary.id.as_str())
+    );
+    let current = vault.read(&current.summary.id).unwrap();
+    let carried = current
+        .evidence_sources
+        .iter()
+        .find(|source| source.source_id == "old")
+        .unwrap();
+    assert_eq!(carried.quote.as_deref(), Some("归档时取快照。"));
+    assert_eq!(
+        current.attachments[0].version_id,
+        previous.attachments[0].version_id
+    );
+    assert_eq!(
+        vault
+            .attachments(&current.summary.id, Some("old"))
+            .unwrap()
+            .len(),
+        1
+    );
+    vault
+        .change_state(
+            &old.summary.id,
+            &old.revision,
+            MemoryStateChange::Restore { priority: None },
+        )
+        .unwrap();
+    assert!(vault
+        .search_in(None, "", Some(MemoryScope::Current))
+        .unwrap()
+        .iter()
+        .all(|memory| memory.id != old.summary.id));
+    assert!(vault
+        .search_in(None, "", Some(MemoryScope::Historical))
+        .unwrap()
+        .iter()
+        .any(|memory| memory.id == old.summary.id));
+}
+
+#[test]
+fn preview_leaves_markdown_untouched_and_applies_only_selected_candidate() {
+    let root = fixture();
+    let mut vault = Vault::open(root.path()).unwrap();
+    let repo = add_repository(&mut vault, "review");
+    let body = |n| {
+        format!("---\nid: MEM-legacy-{n}\ntitle: 文件备份\nupdated_at: '2026-12-01T00:00:0{n}Z'\n---\n## 结论\n\n方案 {n}。\n")
+    };
+    for n in 1..=3 {
+        fs::write(
+            vault.root.join(&repo.id).join(format!("note-{n}.md")),
+            body(n),
+        )
+        .unwrap();
+    }
+    vault.refresh().unwrap();
+    let candidates = vault.preview_reconciliation(Some(&repo.id)).unwrap();
+    assert_eq!(candidates.len(), 2);
+    for n in 1..=3 {
+        assert_eq!(
+            fs::read_to_string(vault.root.join(&repo.id).join(format!("note-{n}.md"))).unwrap(),
+            body(n)
+        );
+    }
+    let selection = candidates
+        .iter()
+        .find(|c| c.selection.previous_id == "MEM-legacy-1")
+        .unwrap()
+        .selection
+        .clone();
+    assert_eq!(vault.apply_reconciliation(&[selection.clone()]).unwrap(), 1);
+    let previous = vault.read("MEM-legacy-1").unwrap();
+    assert_eq!(
+        previous.summary.state.superseded_by.as_deref(),
+        Some("MEM-legacy-3")
+    );
+    assert_eq!(previous.current_conclusion, "方案 1。");
+    assert_eq!(previous.conclusion_owner, "manual");
+    assert!(!previous.summary.state.forgotten());
+    assert!(vault.read("MEM-legacy-2").unwrap().summary.state.current());
+    assert!(vault.apply_reconciliation(&[selection]).is_err());
 }

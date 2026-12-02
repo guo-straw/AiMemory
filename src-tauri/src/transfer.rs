@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -169,6 +170,8 @@ pub struct ImportPreview {
     pub added_memories: usize,
     pub existing_memories: usize,
     pub new_links: usize,
+    pub file_count: usize,
+    pub file_version_count: usize,
     pub invalid_links: usize,
     pub changed_count: usize,
     pub has_theme: bool,
@@ -195,7 +198,7 @@ impl TransferState {
         config: &AppConfig,
         theme: &ThemeConfig,
     ) -> Result<ImportPreview, String> {
-        let raw = fs::read_to_string(path).map_err(|error| format!("无法读取导入文件：{error}"))?;
+        let raw = || fs::read_to_string(path).map_err(|error| format!("无法读取导入文件：{error}"));
         let mut preview = ImportPreview {
             token: uuid::Uuid::new_v4().to_string(),
             kind,
@@ -206,6 +209,8 @@ impl TransferState {
             added_memories: 0,
             existing_memories: 0,
             new_links: 0,
+            file_count: 0,
+            file_version_count: 0,
             invalid_links: 0,
             changed_count: 0,
             has_theme: false,
@@ -213,13 +218,21 @@ impl TransferState {
         };
         let prepared = match kind {
             TransferKind::Memories => {
-                let packet: MemoryPackage = parse_package(&raw)?;
-                check_header(&packet.package_type, packet.version, "aimemory.memories")?;
-                let plan = vault.prepare_memory_import(packet, &mut preview)?;
+                let mut signature = [0; 4];
+                let length = fs::File::open(path)
+                    .and_then(|mut file| file.read(&mut signature))
+                    .map_err(|e| format!("无法读取导入文件：{e}"))?;
+                let plan = if length == 4 && &signature == b"PK\x03\x04" {
+                    vault.prepare_zip(path, &mut preview)?
+                } else {
+                    let packet: MemoryPackage = parse_package(&raw()?)?;
+                    check_header(&packet.package_type, packet.version, "aimemory.memories")?;
+                    vault.prepare_memory_import(packet, &mut preview)?
+                };
                 PreparedImport::Memories(plan)
             }
             TransferKind::Config => {
-                let packet: ConfigPackage = parse_package(&raw)?;
+                let packet: ConfigPackage = parse_package(&raw()?)?;
                 check_header(&packet.package_type, packet.version, "aimemory.config")?;
                 let incoming = packet.config.validate()?;
                 preview.rows = config_rows(config, theme, &incoming);
@@ -229,7 +242,7 @@ impl TransferState {
                 PreparedImport::Config(incoming)
             }
             TransferKind::Theme => {
-                let incoming = parse_theme(&raw)?;
+                let incoming = parse_theme(&raw()?)?;
                 preview.rows = theme_rows(theme, &incoming);
                 preview.changed_count = preview.rows.iter().filter(|row| row.changed).count();
                 preview.has_theme = true;
@@ -259,7 +272,7 @@ impl TransferState {
 }
 
 pub fn export_memories(path: &Path, vault: &Vault) -> Result<String, String> {
-    write_package(path, &vault.memory_package()?)
+    vault.export_zip(path)
 }
 
 pub fn export_config(

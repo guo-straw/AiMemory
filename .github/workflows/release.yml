@@ -9,7 +9,7 @@ on:
       releaseTag:
         description: Release tag matching the project version
         required: true
-        default: v0.2.8
+        default: v0.2.9
         type: string
 
 permissions:
@@ -93,7 +93,7 @@ jobs:
       - name: Check official usage price rules
         run: pnpm test:usage-prices
       - name: Test storage and built-in MCP
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} --lib --bin knowtrace
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
       - name: Configure macOS ad-hoc signature
         if: runner.os == 'macOS'
         shell: bash
@@ -119,17 +119,17 @@ jobs:
           assert.equal(installers.length, 1, 'Expected one installer for this target');
           for (const path of installers) copyFileSync(path, join('release-assets', basename(path)));
           JS
-      - name: Verify Windows in-place upgrade from v0.2.7
+      - name: Verify Windows in-place upgrade from v0.2.8
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 5
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          $baseline = Join-Path $env:RUNNER_TEMP 'KnowTrace_0.2.7_x64-setup.exe'
-          Invoke-WebRequest 'https://github.com/guo-straw/AiMemory/releases/download/v0.2.7/KnowTrace_0.2.7_x64-setup.exe' -OutFile $baseline
-          if ((Get-FileHash $baseline).Hash -ne 'aaa3fc111fffd7c44bd6c3545cb881164399e16c3fc17f833f885a9b6e3c8b5c') {
-            throw 'Unexpected v0.2.7 installer checksum'
+          $baseline = Join-Path $env:RUNNER_TEMP 'KnowTrace_0.2.8_x64-setup.exe'
+          Invoke-WebRequest 'https://github.com/guo-straw/AiMemory/releases/download/v0.2.8/KnowTrace_0.2.8_x64-setup.exe' -OutFile $baseline
+          if ((Get-FileHash $baseline).Hash -ne 'd23d23e6861a4b9f3b3039d1a35b81af4ca5af0e1c7d500a56a33547341ac89b') {
+            throw 'Unexpected v0.2.8 installer checksum'
           }
 
           function Invoke-KnowTraceSetup($installer, $options) {
@@ -140,7 +140,7 @@ jobs:
           $location = Join-Path $env:RUNNER_TEMP 'KnowTrace upgrade check'
           Invoke-KnowTraceSetup $baseline "/S /D=$location"
           $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\KnowTrace'
-          if ((Get-ItemProperty $registration).DisplayVersion -ne '0.2.7') { throw 'Baseline install did not complete' }
+          if ((Get-ItemProperty $registration).DisplayVersion -ne '0.2.8') { throw 'Baseline install did not complete' }
 
           $data = Join-Path $env:APPDATA 'app.aimemory.desktop'
           New-Item -ItemType Directory -Force -Path $data | Out-Null
@@ -182,10 +182,10 @@ jobs:
           cat > release-notes.md <<'NOTES'
           ## 本次更新
 
-          - 侧栏新增「记忆访问」，可按 Codex 会话和操作查看查询词、返回的记忆摘要或正文，以及原始 MCP 响应。
-          - 侧栏收起后保留可点击的图标。知迹启动时会启动本机 MCP 服务，在「MCP 接入」可以复制地址或手动启停。
-          - 用量趋势按模型配色堆叠 Tokens、记录数和参考费用，模型分布沿用同一配色。
-          - Windows 安装向导新增知迹图标和中英文指引。应用内下载完成后可直接打开安装包。
+          - 记忆详情可切换四级优先级和可恢复的遗忘状态。卡片色条同步显示状态，工作台直接显示全部记忆并支持本地关键词搜索。
+          - 新增文件管理。归档可备份明确关联的设计文件，内容变化才新增快照。记忆星图用菱形标出文件，MCP 可提供关联版本的本机路径。
+          - 「整理旧记忆」支持预览候选、对照结论与依据，再应用承接关系。
+          - 通知集中在顶部浮层。待处理事项可直达对应页面，支持一键全部已读。
 
           ## 安装与升级
 

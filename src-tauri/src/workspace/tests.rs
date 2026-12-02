@@ -82,6 +82,7 @@ fn turn() -> CodexTurn {
         assistant_text: "保留已就绪向量和已使用的 token。".into(),
         session_path: "/example/codex/sessions/rollout-migration.jsonl".into(),
         code_repositories: Vec::new(),
+        produced_files: Default::default(),
     }
 }
 
@@ -189,7 +190,24 @@ async fn migrates_markdown_empty_repositories_relations_and_wal_state_without_mo
     let directory = fixture();
     let state = state_in(directory.path());
     let source = state.workspace_root().unwrap().unwrap();
-    let records = prepare_memories(&state);
+    let mut records = prepare_memories(&state);
+    let file = directory.path().join("decision.svg");
+    fs::write(&file, b"<svg>portable</svg>").unwrap();
+    let first_id = records[0].0.clone();
+    {
+        let mut vault = state.vault.lock().unwrap();
+        let vault = vault.as_mut().unwrap();
+        let memory = vault.read(&first_id).unwrap();
+        let saved = vault
+            .change_file(
+                &first_id,
+                &memory.revision,
+                storage::FileChange::Add { path: file.clone() },
+            )
+            .unwrap();
+        records[0].1 = fs::read_to_string(saved.summary.path).unwrap();
+    }
+    fs::remove_file(&file).unwrap();
     let db = Connection::open(source.join(".aimemory/pipeline.sqlite")).unwrap();
     let key = blake3::hash(format!("{}\n迁移", search::service_key(&service())).as_bytes())
         .to_hex()
@@ -247,7 +265,7 @@ async fn migrates_markdown_empty_repositories_relations_and_wal_state_without_mo
             .unwrap()
             .edges
             .len(),
-        1
+        2
     );
     {
         let pipeline = state.pipeline.lock().unwrap();
@@ -278,6 +296,10 @@ async fn migrates_markdown_empty_repositories_relations_and_wal_state_without_mo
     }
     drop(state);
     let reopened = Vault::open(&target).unwrap();
+    let migrated_record = reopened.read(&first_id).unwrap();
+    let backup = Path::new(migrated_record.attachments[0].backup_path.as_ref().unwrap());
+    assert!(backup.starts_with(&target));
+    assert_eq!(fs::read(backup).unwrap(), b"<svg>portable</svg>");
     assert_eq!(reopened.workspace().unwrap().repositories.len(), 2);
     assert_eq!(reopened.graph().unwrap().nodes.len(), 2);
     let result = SearchEngine::open(&target)
@@ -287,6 +309,7 @@ async fn migrates_markdown_empty_repositories_relations_and_wal_state_without_mo
                 mode: Default::default(),
                 group_of: None,
                 offset: None,
+                include_historical: false,
                 query: "迁移".into(),
                 repository_id: None,
                 limit: None,

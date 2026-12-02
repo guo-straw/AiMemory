@@ -1,4 +1,6 @@
 use super::*;
+
+mod bundle;
 use crate::transfer::{
     ImportPreview, LinkPreviewRow, MemoryPackage, MemoryPreviewRow, PortableLink, PortableMemory,
     PortableRepository,
@@ -17,6 +19,7 @@ pub struct PreparedMemoryImport {
     repositories: Vec<Repository>,
     links: Vec<PortableLink>,
     invalid_links: usize,
+    staged_files: Option<bundle::StagedFiles>,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,7 +42,7 @@ struct PendingDocument {
 
 impl Vault {
     pub fn memory_package(&self) -> Result<MemoryPackage, String> {
-        let graph = self.graph()?;
+        let graph = self.complete_memory_graph()?;
         let memories = graph
             .nodes
             .into_iter()
@@ -118,7 +121,7 @@ impl Vault {
                 return Err("文件包含重复仓库标识".into());
             }
         }
-        let graph = self.graph()?;
+        let graph = self.complete_memory_graph()?;
         let known: BTreeMap<_, _> = graph
             .nodes
             .into_iter()
@@ -247,13 +250,14 @@ impl Vault {
             repositories: repositories.into_values().collect(),
             links: valid,
             invalid_links: preview.invalid_links,
+            staged_files: None,
         })
     }
 }
 
 impl PreparedMemoryImport {
     pub fn apply(self, vault: &mut Vault) -> Result<MemoryImportResult, String> {
-        let graph = vault.graph()?;
+        let graph = vault.complete_memory_graph()?;
         let known: BTreeMap<_, _> = graph
             .nodes
             .into_iter()
@@ -270,8 +274,46 @@ impl PreparedMemoryImport {
         let mut added_memories = 0;
         let mut existing_memories = 0;
         for entry in self.entries {
-            if known.contains_key(&entry.id) {
+            if let Some(local) = known.get(&entry.id) {
                 existing_memories += 1;
+                if self.staged_files.is_some() {
+                    let incoming = files::links(&entry.document.meta)?;
+                    if !incoming.is_empty() {
+                        let path = PathBuf::from(&local.path);
+                        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                        let mut document = parse_document_text(&raw)?;
+                        let mut links = files::links(&document.meta)?;
+                        let count = links.len();
+                        for mut link in incoming {
+                            if links.iter().any(|existing| {
+                                existing.file_id == link.file_id
+                                    && existing.source_id == link.source_id
+                            }) {
+                                continue;
+                            }
+                            if links.iter().any(|existing| {
+                                existing.file_id == link.file_id && existing.current
+                            }) {
+                                link.current = false;
+                            }
+                            links.push(link);
+                        }
+                        if links.len() != count {
+                            set(&mut document.meta, "file_links", &links)?;
+                            documents.insert(
+                                entry.id,
+                                PendingDocument {
+                                    path,
+                                    raw,
+                                    related: strings(&document.meta, "related_ids")?,
+                                    document,
+                                    changed: true,
+                                    is_new: false,
+                                },
+                            );
+                        }
+                    }
+                }
                 continue;
             }
             let mut document = entry.document;
@@ -367,6 +409,9 @@ impl PreparedMemoryImport {
             set(&mut pending.document.meta, "related_ids", &pending.related)?;
             pending.changed = true;
             represented.insert(edge);
+        }
+        if let Some(staged) = self.staged_files {
+            staged.install(vault)?;
         }
         let mut writes: Vec<_> = documents.into_values().collect();
         writes.sort_by_key(|document| !document.is_new);

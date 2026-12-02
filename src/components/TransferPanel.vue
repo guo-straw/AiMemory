@@ -135,7 +135,7 @@ defineExpose({ busy });
           <span class="package-mark"><BookOpen :size="20" /></span>
           <div class="package-body">
             <h2 id="memory-package-title">记忆包</h2>
-            <code>knowtrace-memories.json</code>
+            <code>knowtrace-memories.zip</code>
             <div class="package-actions"><button type="button" class="button primary" :disabled="busy" data-testid="export-memories" @click="exportPackage('memories')"><Download :size="15" />导出记忆</button><button type="button" class="button" :disabled="busy" data-testid="import-memories" @click="selectPackage('memories')"><Upload :size="15" />导入记忆</button></div>
           </div>
         </section>
@@ -155,16 +155,17 @@ defineExpose({ busy });
           <div><dt>记忆</dt><dd>{{ memoryCount }} 条</dd></div>
           <div><dt>主题</dt><dd>{{ theme.preset }}</dd></div>
         </dl>
-        <div class="transfer-format"><FileJson :size="16" /><span>UTF-8 JSON · 版本 1</span></div>
+        <div class="transfer-format"><FileJson :size="16" /><span>记忆包 ZIP · 配置包 JSON</span></div>
         <p v-if="busy" class="transfer-progress" role="status"><RefreshCw :size="13" class="spinning" />正在处理…</p>
       </aside>
     </div>
 
     <template v-else>
-      <div class="import-source"><FileJson :size="23" /><div><strong data-testid="import-file-name">{{ filename }}</strong></div><span>UTF-8 JSON</span><button type="button" class="text-button" :disabled="busy" data-testid="transfer-reselect" @click="selectPackage(preview.kind === 'memories' ? 'memories' : 'config')">重新选择</button></div>
+      <div class="import-source"><FileJson :size="23" /><div><strong data-testid="import-file-name">{{ filename }}</strong></div><span>{{ preview.fileCount || filename.toLowerCase().endsWith('.zip') ? 'ZIP' : 'JSON' }}</span><button type="button" class="text-button" :disabled="busy" data-testid="transfer-reselect" @click="selectPackage(preview.kind === 'memories' ? 'memories' : 'config')">重新选择</button></div>
       <p v-if="previewExpired" class="preview-expired" role="status" data-testid="transfer-preview-expired">预览已失效，请重新选择文件。</p>
 
       <template v-if="preview.kind === 'memories'">
+        <p v-if="preview.fileCount" class="muted">{{ preview.fileCount }} 个文件 · {{ preview.fileVersionCount }} 个备份版本</p>
         <div class="import-counts" data-testid="memory-import-counts"><div><span>新增记忆</span><strong>{{ preview.addedMemories }}</strong></div><div><span>已存在</span><strong>{{ preview.existingMemories }}</strong></div><div><span>新增关联</span><strong>{{ preview.newLinks }}</strong></div></div>
         <div class="preview-section-heading"><h2>条目明细</h2><span>共 {{ preview.memories.length }} 条记忆</span></div>
         <div class="transfer-table-scroll"><table class="memory-import-table"><thead><tr><th scope="col">记忆</th><th scope="col">仓库</th><th scope="col">记忆 ID</th><th scope="col">处理方式</th></tr></thead><tbody><template v-for="row in visibleMemories" :key="row.id"><tr :data-memory-id="row.id"><td><button type="button" class="memory-preview-toggle" :aria-expanded="expandedMemoryId === row.id" :aria-controls="`import-memory-${row.id}`" @click="expandedMemoryId = expandedMemoryId === row.id ? null : row.id"><FileText :size="16" /><span>{{ row.title }}</span><ChevronDown :size="14" :class="{ expanded: expandedMemoryId === row.id }" /></button></td><td class="repository-cell"><span>{{ row.repository }}</span><small v-if="row.localRepository !== null && row.localRepository !== row.repository">本地保留 · {{ row.localRepository }}</small></td><td class="id-cell">{{ row.id }}</td><td><span class="import-badge" :class="{ existing: row.status === 'existing' }">{{ row.status === 'new' ? '新增' : '保留本地' }}</span></td></tr><tr v-if="expandedMemoryId === row.id" :id="`import-memory-${row.id}`" class="memory-preview-content"><td colspan="4"><h3>文件中的 Markdown</h3><pre>{{ row.markdown }}</pre><template v-if="row.localMarkdown !== null"><h3>本地保留的 Markdown <span v-if="row.localRepository">· {{ row.localRepository }}</span></h3><pre>{{ row.localMarkdown }}</pre></template></td></tr></template><tr v-if="!preview.memories.length"><td colspan="4" class="empty-preview">文件中没有记忆条目。</td></tr></tbody></table></div>
@@ -189,8 +190,8 @@ defineExpose({ busy });
 .transfer-heading { max-width: 1100px; margin-bottom: 20px; }
 .transfer-heading > :is(h1, h2) { font-size: var(--font-size-page); font-weight: 600; line-height: 1.5; }
 .transfer-heading > p { color: var(--muted); font-size: var(--font-size-label); line-height: 1.7; margin-top: 7px; }
-.transfer-error { max-width: 1100px; padding: 0 0 12px; }
-.transfer-message { display: flex; align-items: flex-start; gap: 9px; max-width: 1100px; padding: 12px 15px; margin-bottom: 20px; background: var(--soft); color: var(--accent-text); border: 1px solid var(--line); border-radius: 8px; font-size: var(--font-size-body); line-height: 1.65; }
+.transfer-error, .transfer-message { max-width: 1100px; margin-bottom: 20px; }
+.transfer-message { display: flex; align-items: flex-start; gap: 8px; }
 .transfer-message > svg { flex-shrink: 0; margin-top: 2px; }
 .transfer-path { color: var(--muted); font: 11px/1.7 Menlo, Consolas, monospace; margin-top: 5px; overflow-wrap: anywhere; }
 .transfer-layout { display: grid; grid-template-columns: minmax(420px, 1.2fr) minmax(280px, 1fr); align-items: start; gap: 36px; max-width: 1100px; }
@@ -219,7 +220,7 @@ defineExpose({ busy });
 .import-source p { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 4px; }
 .import-source > span { color: var(--muted); font: 11px Menlo, Consolas, monospace; white-space: nowrap; }
 .import-source > .text-button { font-size: 11px; color: var(--accent-text); }
-.preview-expired { margin-top: 14px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+.preview-expired { margin-top: 12px; }
 .import-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 18px; padding: 1px 0; }
 .import-counts > div { padding-left: 25px; }
 .import-counts > div:first-child { padding-left: 0; }

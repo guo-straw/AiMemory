@@ -447,3 +447,101 @@ fn failed_batch_can_resume_without_overwriting_completed_memories() {
     assert_eq!(fs::read_to_string(first.summary.path).unwrap(), raw);
     assert_eq!(vault.graph().unwrap().nodes.len(), 2);
 }
+
+#[test]
+fn zip_roundtrip_restores_versions_and_forgotten_memories_without_changing_local_links() {
+    use crate::storage::{FileChange, MemoryStateChange, Owner, Priority};
+    let source_root = fixture();
+    let attachment_root = fixture();
+    let mut source = Vault::open(source_root.path()).unwrap();
+    let repo = source
+        .add_repository(RepositoryInput {
+            name: "设计".into(),
+            remote: "https://example.invalid/test/design.git".into(),
+        })
+        .unwrap();
+    let origin = attachment_root.path().join("原型.op");
+    fs::write(&origin, b"original\0op").unwrap();
+    let record = source
+        .save(MemoryInput {
+            id: None,
+            repository_id: repo.id,
+            title: "设计".into(),
+            kind: "工作记录".into(),
+            tags: vec![],
+            markdown: "## 结论\n\n保留原型。".into(),
+            related_ids: vec![],
+            revision: None,
+            source: None,
+        })
+        .unwrap();
+    let id = record.summary.id;
+    let record = source
+        .change_file(
+            &id,
+            &record.revision,
+            FileChange::Add {
+                path: origin.clone(),
+            },
+        )
+        .unwrap();
+    let version1 = record.attachments[0].version_id.clone().unwrap();
+    let record = source
+        .change_state(
+            &id,
+            &record.revision,
+            MemoryStateChange::SetPriority {
+                priority: Priority::Core,
+            },
+        )
+        .unwrap();
+    let record = source
+        .change_state(&id, &record.revision, MemoryStateChange::Forget)
+        .unwrap();
+    let first_export = source_root.path().join("memory-v2-first.zip");
+    export_memories(&first_export, &source).unwrap();
+    fs::write(&origin, b"later\0op").unwrap();
+    let alternate = source
+        .change_file(
+            &id,
+            &record.revision,
+            FileChange::Add {
+                path: origin.clone(),
+            },
+        )
+        .unwrap();
+    let version2 = alternate.attachments[0].version_id.clone().unwrap();
+    let file_id = alternate.attachments[0].file_id.clone();
+    let second_export = source_root.path().join("memory-v2-later.zip");
+    export_memories(&second_export, &source).unwrap();
+    fs::remove_file(&origin).unwrap();
+
+    let target_root = fixture();
+    let mut target = Vault::open(target_root.path()).unwrap();
+    let mut import = TransferState::default();
+    let review = preview(&mut import, &first_export, &target, TransferKind::Memories);
+    assert_eq!((review.file_count, review.file_version_count), (1, 1));
+    assert!(target.list_files().unwrap().is_empty());
+    import.discard(&review.token);
+    assert!(target.list_files().unwrap().is_empty());
+    let review = preview(&mut import, &first_export, &target, TransferKind::Memories);
+    apply_memory(&mut import, &review, &mut target);
+    let review = preview(&mut import, &second_export, &target, TransferKind::Memories);
+    assert_eq!((review.file_count, review.file_version_count), (1, 2));
+    apply_memory(&mut import, &review, &mut target);
+    let imported = target.read(&id).unwrap();
+    assert!(imported.summary.state.forgotten());
+    assert_eq!(imported.summary.state.priority, Priority::Core);
+    assert_eq!(imported.summary.state.priority_owner, Owner::Manual);
+    let backup = Path::new(imported.attachments[0].backup_path.as_ref().unwrap());
+    assert!(backup.starts_with(&target.root));
+    assert_eq!(
+        imported.attachments[0].version_id.as_deref(),
+        Some(version1.as_str())
+    );
+    assert_eq!(fs::read(backup).unwrap(), b"original\0op");
+    assert_eq!(
+        fs::read(target.file_path(&file_id, Some(&version2)).unwrap()).unwrap(),
+        b"later\0op"
+    );
+}

@@ -156,7 +156,7 @@ h1 { font-size: 24px; font-weight: 650; letter-spacing: -.4px; }
 .access-filters { min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .access-filters :deep(.app-select) { width: 130px; }
 .access-filters :deep(.app-select + .app-select) { width: 232px; max-width: 100%; }
-.access-message, .access-empty { padding: 24px 4px; overflow-wrap: anywhere; }
+.access-message:not(.inline-error), .access-empty { padding: 24px 4px; overflow-wrap: anywhere; }
 .access-empty { display: grid; justify-items: center; gap: 10px; padding: 46px 12px; border-top: 1px solid var(--line); text-align: center; color: var(--muted); }
 .access-empty strong { color: var(--fg); font-size: 15px; }
 .access-record { border-top: 1px solid var(--line); }

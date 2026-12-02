@@ -1,7 +1,7 @@
 use crate::{
     config::{service_fingerprint, ServiceCredentials},
     memory_markdown, model_api,
-    storage::{KeywordQuery, MemorySummary},
+    storage::{state_row, KeywordQuery, MemorySummary},
 };
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,8 @@ pub struct SearchRequest {
     pub mode: SearchMode,
     pub group_of: Option<String>,
     pub offset: Option<usize>,
+    #[serde(default)]
+    pub include_historical: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -41,6 +43,21 @@ pub struct MatchedSection {
     pub status: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchTier {
+    Candidate,
+    Strong,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultStatus {
+    Matched,
+    CandidatesOnly,
+    NoMatch,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
@@ -50,6 +67,10 @@ pub struct SearchHit {
     pub group_count: usize,
     pub matched_sections: Vec<MatchedSection>,
     pub matches_history_only: bool,
+    pub match_tier: MatchTier,
+    pub match_basis: Vec<&'static str>,
+    #[serde(skip)]
+    semantic_score: Option<f64>,
     #[serde(skip)]
     group: String,
 }
@@ -58,6 +79,7 @@ pub struct SearchHit {
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
     pub results: Vec<SearchHit>,
+    pub result_status: ResultStatus,
     pub query_vector_cached: bool,
     pub embedding_input_tokens: u64,
     pub embedding_latency_ms: u64,
@@ -79,13 +101,31 @@ pub struct SearchResponse {
     pub has_more: Option<bool>,
 }
 
+impl SearchResponse {
+    fn finish(&mut self, limit: usize) {
+        if self.search_mode != "group" && self.search_mode != "id" {
+            self.results.sort_by(|a, b| {
+                b.match_tier
+                    .cmp(&a.match_tier)
+                    .then_with(|| b.memory.state.priority.cmp(&a.memory.state.priority))
+            });
+            self.results.truncate(limit);
+        }
+        self.result_status = match self.results.first() {
+            Some(hit) if hit.match_tier == MatchTier::Strong => ResultStatus::Matched,
+            Some(_) => ResultStatus::CandidatesOnly,
+            None => ResultStatus::NoMatch,
+        };
+    }
+}
+
 pub struct SearchEngine {
     state: Mutex<SearchState>,
 }
 
 struct SearchState {
     db: Connection,
-    snapshot: Option<Arc<IndexSnapshot>>,
+    snapshots: [Option<Arc<IndexSnapshot>>; 2],
 }
 
 struct IndexSnapshot {
@@ -95,7 +135,19 @@ struct IndexSnapshot {
     entries: Vec<IndexedMemory>,
     totals: BTreeMap<String, usize>,
     local: Vec<LocalMemory>,
+    local_ids: BTreeMap<String, usize>,
     groups: BTreeMap<String, usize>,
+}
+
+impl IndexSnapshot {
+    fn local_by_id(&self, id: &str) -> Option<&LocalMemory> {
+        self.local_ids.get(id).map(|index| &self.local[*index])
+    }
+}
+
+fn semantic_calibration(key: &str) -> Option<(f64, f64)> {
+    // Verified on this model's tuning cases and the fixed recall corpus.
+    (key == "https://api.openai.com/v1\ntext-embedding-3-small").then_some((0.34, 0.56))
 }
 
 struct IndexedMemory {
@@ -159,7 +211,10 @@ impl SearchEngine {
         )
         .map_err(|error| error.to_string())?;
         Ok(Self {
-            state: Mutex::new(SearchState { db, snapshot: None }),
+            state: Mutex::new(SearchState {
+                db,
+                snapshots: [None, None],
+            }),
         })
     }
 
@@ -180,7 +235,13 @@ impl SearchEngine {
     ) -> Result<SearchResponse, String> {
         let (query, limit) = validate_request(&request)?;
         let started = Instant::now();
-        let snapshot = self.snapshot(key.as_deref().unwrap_or(""))?;
+        let calibration = key.as_deref().and_then(semantic_calibration);
+        let exact_id = request.mode == SearchMode::Id
+            || ["MEM-", "ARC-", "MD-"]
+                .iter()
+                .any(|prefix| query.starts_with(prefix));
+        let include_historical = request.include_historical || exact_id;
+        let snapshot = self.snapshot(key.as_deref().unwrap_or(""), include_historical)?;
         let in_scope = |memory: &MemorySummary| {
             request
                 .repository_id
@@ -199,6 +260,7 @@ impl SearchEngine {
             .count();
         let mut response = SearchResponse {
             results: Vec::new(),
+            result_status: ResultStatus::NoMatch,
             query_vector_cached: false,
             embedding_input_tokens: 0,
             embedding_latency_ms: 0,
@@ -239,12 +301,7 @@ impl SearchEngine {
             response.offset = Some(offset);
             response.search_mode = "group".into();
             response.score_kind = "id".into();
-        } else if request.mode == SearchMode::Id
-            || snapshot.local.iter().any(|e| e.memory.id == query)
-            || ["MEM-", "ARC-", "MD-"]
-                .iter()
-                .any(|prefix| query.starts_with(prefix))
-        {
+        } else if exact_id || snapshot.local_ids.contains_key(&query) {
             response.results = snapshot
                 .local
                 .iter()
@@ -260,7 +317,7 @@ impl SearchEngine {
                     &snapshot,
                     request.repository_id.as_deref(),
                     &keywords,
-                    limit,
+                    limit.max(20),
                     false,
                 );
                 if request.mode != SearchMode::Keyword {
@@ -280,7 +337,7 @@ impl SearchEngine {
                     .query_vector(&query, key.as_deref().unwrap(), credentials)
                     .await;
                 let local_started = Instant::now();
-                let snapshot = self.snapshot(key.as_deref().unwrap())?;
+                let snapshot = self.snapshot(key.as_deref().unwrap(), include_historical)?;
                 let total = request
                     .repository_id
                     .as_ref()
@@ -299,6 +356,16 @@ impl SearchEngine {
                             &vector.vector,
                             limit.max(20),
                         );
+                        let semantic = semantic
+                            .into_iter()
+                            .filter(|hit| {
+                                hit.score > calibration.map_or(0.0, |(candidate, _)| candidate)
+                                    && (!keywords.has_versions()
+                                        || snapshot.local_by_id(&hit.memory.id).is_some_and(
+                                            |entry| keywords.version_matches(&entry.text),
+                                        ))
+                            })
+                            .collect::<Vec<_>>();
                         response.pending_embeddings = total - compatible;
                         let literal_match = keywords.has_literals()
                             && snapshot
@@ -310,29 +377,34 @@ impl SearchEngine {
                                 &snapshot,
                                 request.repository_id.as_deref(),
                                 &keywords,
-                                limit,
+                                limit.max(20),
                                 false,
                             );
                             response.fallback_reason =
                                 Some("查询向量维数与当前记忆索引不一致，已使用本地关键词".into());
                         } else {
-                            let lexical = if literal_match || response.pending_embeddings > 0 {
-                                keyword_rank(
-                                    &snapshot,
-                                    request.repository_id.as_deref(),
-                                    &keywords,
-                                    limit.max(20),
-                                    !literal_match,
-                                )
-                            } else {
-                                Vec::new()
-                            };
-                            if lexical.is_empty() {
-                                response.results = semantic.into_iter().take(limit).collect();
+                            let lexical = keyword_rank(
+                                &snapshot,
+                                request.repository_id.as_deref(),
+                                &keywords,
+                                limit.max(20),
+                                !literal_match && response.pending_embeddings > 0,
+                            );
+                            let lexical_distinguishes = lexical.len() < semantic.len()
+                                || lexical
+                                    .first()
+                                    .zip(lexical.last())
+                                    .is_some_and(|(a, b)| a.score > b.score);
+                            if lexical.is_empty()
+                                || !literal_match
+                                    && response.pending_embeddings == 0
+                                    && !lexical_distinguishes
+                            {
+                                response.results = semantic;
                                 response.search_mode = "semantic".into();
                                 response.score_kind = "cosine".into();
                             } else {
-                                response.results = fuse(semantic, lexical, limit);
+                                response.results = fuse(semantic, lexical, limit.max(20));
                                 response.search_mode = "hybrid".into();
                                 response.score_kind = "rrf".into();
                             }
@@ -343,7 +415,7 @@ impl SearchEngine {
                             &snapshot,
                             request.repository_id.as_deref(),
                             &keywords,
-                            limit,
+                            limit.max(20),
                             false,
                         );
                         response.pending_embeddings = total
@@ -360,22 +432,40 @@ impl SearchEngine {
                     }
                 }
                 for hit in &mut response.results {
-                    if let Some(entry) =
-                        snapshot.local.iter().find(|e| e.memory.id == hit.memory.id)
-                    {
+                    if let Some(entry) = snapshot.local_by_id(&hit.memory.id) {
                         let annotated =
                             local_hit(entry, hit.score, &snapshot.groups, Some(&keywords));
                         hit.group_count = annotated.group_count;
                         hit.matched_sections = annotated.matched_sections;
                         hit.matches_history_only = annotated.matches_history_only;
+                        hit.match_tier = annotated.match_tier.max(hit.match_tier);
+                        if calibration
+                            .zip(hit.semantic_score)
+                            .is_some_and(|((_, strong), cosine)| cosine >= strong)
+                            && !annotated.matches_history_only
+                            && keywords.version_matches(&entry.current)
+                            && keywords.score(&entry.title, &entry.current) >= 6
+                        {
+                            hit.match_tier = MatchTier::Strong;
+                            if !hit.match_basis.contains(&"semantic_and_current_text") {
+                                hit.match_basis.push("semantic_and_current_text");
+                            }
+                        }
+                        for basis in annotated.match_basis {
+                            if !hit.match_basis.contains(&basis) {
+                                hit.match_basis.push(basis);
+                            }
+                        }
                     }
                 }
+                response.finish(limit);
                 response.local_search_ms =
                     initial_ms + local_started.elapsed().as_secs_f64() * 1000.0;
                 self.record_search(&query, &response)?;
                 return Ok(response);
             }
         }
+        response.finish(limit);
         response.local_search_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.record_search(&query, &response)?;
         Ok(response)
@@ -405,7 +495,7 @@ impl SearchEngine {
         Ok(())
     }
 
-    fn snapshot(&self, key: &str) -> Result<Arc<IndexSnapshot>, String> {
+    fn snapshot(&self, key: &str, include_historical: bool) -> Result<Arc<IndexSnapshot>, String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         let pipeline_version: i64 = state
             .db
@@ -415,7 +505,8 @@ impl SearchEngine {
             .db
             .query_row("PRAGMA memory_index.data_version", [], |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if let Some(snapshot) = &state.snapshot {
+        let slot = usize::from(include_historical);
+        if let Some(snapshot) = &state.snapshots[slot] {
             if snapshot.service_key == key
                 && snapshot.pipeline_version == pipeline_version
                 && snapshot.memory_version == memory_version
@@ -427,12 +518,16 @@ impl SearchEngine {
             .db
             .prepare(
                 "SELECT m.id,m.repository_id,m.title,m.summary,m.kind,m.tags,m.updated_at,m.path,
-                e.status,e.service_key,e.input_hash,e.vector,e.dimensions,m.markdown,i.content,e.error
+                e.status,e.service_key,e.input_hash,e.vector,e.dimensions,m.markdown,i.content,e.error,m.memory_state
             FROM memory_index.memories m LEFT JOIN embeddings e ON e.memory_id=m.id
-            LEFT JOIN memory_index.memory_inputs i ON i.memory_id=m.id",
+            LEFT JOIN memory_index.memory_inputs i ON i.memory_id=m.id
+            WHERE json_extract(m.memory_state,'$.retentionState') IS NOT 'forgotten'
+            AND (?1 OR COALESCE(json_extract(m.memory_state,'$.conclusionState'),'current')='current')",
             )
             .map_err(|error| error.to_string())?;
-        let mut rows = statement.query([]).map_err(|error| error.to_string())?;
+        let mut rows = statement
+            .query([include_historical])
+            .map_err(|error| error.to_string())?;
         let mut entries = Vec::new();
         let mut totals = BTreeMap::new();
         let mut local = Vec::new();
@@ -475,6 +570,7 @@ impl SearchEngine {
                     status.unwrap_or("unconfigured".into())
                 },
                 embedding_error: row.get(15).map_err(|e| e.to_string())?,
+                state: state_row(row).map_err(|e| e.to_string())?,
             };
             let sections = memory_markdown::section_ranges(&markdown)
                 .into_iter()
@@ -508,6 +604,11 @@ impl SearchEngine {
         }
         drop(rows);
         drop(statement);
+        let local_ids = local
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.memory.id.clone(), index))
+            .collect();
         let snapshot = Arc::new(IndexSnapshot {
             service_key: key.into(),
             pipeline_version,
@@ -515,9 +616,10 @@ impl SearchEngine {
             entries,
             totals,
             local,
+            local_ids,
             groups,
         });
-        state.snapshot = Some(snapshot.clone());
+        state.snapshots[slot] = Some(snapshot.clone());
         Ok(snapshot)
     }
 
@@ -749,6 +851,9 @@ fn rank(
                 group_count: 1,
                 matched_sections: Vec::new(),
                 matches_history_only: false,
+                match_tier: MatchTier::Candidate,
+                match_basis: vec!["semantic"],
+                semantic_score: Some(score),
                 group: entry.group.clone(),
             })
             .collect(),
@@ -807,12 +912,34 @@ fn local_hit(
     let matches_history_only = query.is_some_and(|q| q.score(&entry.title, &entry.current) == 0)
         && !matched_sections.is_empty()
         && matched_sections.iter().all(|s| s.status != "current");
+    let exact = query
+        .map(|q| q.exact_basis(&entry.current))
+        .unwrap_or(Some("exact_id_or_group"));
+    let match_basis = exact.map_or_else(
+        || {
+            if matches_history_only {
+                vec!["historical_text"]
+            } else if query.is_some_and(|q| q.score(&entry.title, &entry.text) > 0) {
+                vec!["keyword"]
+            } else {
+                Vec::new()
+            }
+        },
+        |basis| vec![basis],
+    );
     SearchHit {
         memory: entry.memory.clone(),
         score,
         group_count: groups[&entry.group],
         matched_sections,
         matches_history_only,
+        match_tier: if exact.is_some() {
+            MatchTier::Strong
+        } else {
+            MatchTier::Candidate
+        },
+        match_basis,
+        semantic_score: None,
         group: entry.group.clone(),
     }
 }
@@ -828,6 +955,7 @@ fn keyword_rank(
     for entry in &snapshot.local {
         if repository.is_some_and(|id| entry.memory.repository_id != id)
             || pending_only && entry.memory.embedding_status == "ready"
+            || !query.version_matches(&entry.text)
         {
             continue;
         }
@@ -862,11 +990,17 @@ fn fuse(semantic: Vec<SearchHit>, lexical: Vec<SearchHit>, limit: usize) -> Vec<
         hit.score = 1.0 / (61 + rank) as f64;
         if let Some((existing, best_rank)) = hits.get_mut(&hit.group) {
             let score = existing.score + hit.score;
-            if rank < *best_rank || rank == *best_rank && hit.memory.id < existing.memory.id {
+            let semantic_score = existing.semantic_score;
+            if hit.match_tier > existing.match_tier
+                || hit.match_tier == existing.match_tier
+                    && (rank < *best_rank
+                        || rank == *best_rank && hit.memory.id < existing.memory.id)
+            {
                 *existing = hit;
                 *best_rank = rank;
             }
             existing.score = score;
+            existing.semantic_score = semantic_score;
         } else {
             hits.insert(hit.group.clone(), (hit, rank));
         }

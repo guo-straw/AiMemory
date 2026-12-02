@@ -175,3 +175,30 @@ const allLocal = scopeGraph(hub, { ...options, centerId: 'Z', range: 2 });
 assert.deepEqual(layoutGraph(allLocal).get('Z'), { x: 0, y: 0, z: 0 });
 assert([...layoutGraph(allLocal).values()].some(point => Math.abs(point.z) > .2), 'local neighbors have actual spatial depth');
 console.log(`Graph checks passed: spherical volume, real hub anchor, stable order, BFS shells, repository scope, isolated nodes, auxiliary gesture helpers, adaptive minimum-window panel geometry, 35%–1600% zoom bounds and continuous zoom-driven label visibility across all densities. 10,000-node scope + layout ${elapsed.toFixed(2)} ms.`);
+
+const attach = (source, target) => ({ source, target, attachment: { versionId: 'v1' } });
+const file = (id, repositoryId) => ({
+  id, repositoryId, name: `${id}.op`, originalPath: `/design/${id}.op`,
+  latestVersionId: 'v1', lastCapturedAt: '2026-12-01T00:00:00Z',
+  versions: [{ id: 'v1', size: 16, capturedAt: '2026-12-01T00:00:00Z' }],
+});
+const mixed = buildGraphIndex({
+  nodes: [memory('A', 'one'), memory('B', 'two')],
+  edges: [attach('A', 'F'), attach('B', 'F')],
+  files: [file('F', 'two')],
+});
+assert.equal(mixed.byId.get('F').type, 'file');
+assert.deepEqual(scopeGraph(mixed, selection).nodes.map(node => node.id), ['A', 'F']);
+assert.deepEqual(scopeGraph(mixed, { ...selection, nodeType: 'memory' }).nodes.map(node => node.id), ['A']);
+assert.deepEqual(scopeGraph(mixed, { ...selection, nodeType: 'file' }).nodes.map(node => node.id), ['F']);
+assert.deepEqual([...scopeGraph(mixed, { ...selection, repositoryId: null, range: 3 }).distances], [['A', 0], ['F', 1], ['B', 2]]);
+
+const mixedStart = performance.now();
+const mixedScale = buildGraphIndex({
+  nodes: Array.from({ length: 10000 }, (_, i) => memory(`M-${i}`, 'one')),
+  files: Array.from({ length: 2000 }, (_, i) => file(`F-${i}`, 'two')),
+  edges: Array.from({ length: 10000 }, (_, i) => attach(`M-${i}`, `F-${i % 2000}`)),
+});
+const mixedPositions = layoutGraph(scopeGraph(mixedScale, selection));
+assert.equal(mixedPositions.size, 12000);
+console.log(`Mixed graph passed: 10,000 memories + 2,000 files, index + repository scope + layout ${(performance.now() - mixedStart).toFixed(2)} ms.`);

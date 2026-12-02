@@ -372,6 +372,7 @@ struct PendingTurn {
     user_messages: Vec<String>,
     final_text: Option<String>,
     code_paths: BTreeSet<PathBuf>,
+    produced_files: BTreeSet<PathBuf>,
 }
 
 fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Vec<CodexTurn> {
@@ -411,6 +412,7 @@ fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Ve
                         cwd: cwd.clone(),
                         user_messages: Vec::new(),
                         final_text: None,
+                        produced_files: BTreeSet::new(),
                         code_paths: if cwd.is_empty() {
                             BTreeSet::new()
                         } else {
@@ -455,6 +457,12 @@ fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Ve
                     .filter(|active| data["turn"].as_u64() == Some(active.id))
                 {
                     if let Some(arguments) = data["arguments"].as_str() {
+                        crate::code_context::collect_written_paths(
+                            data["name"].as_str().unwrap_or_default(),
+                            arguments,
+                            &active.cwd,
+                            &mut active.produced_files,
+                        );
                         crate::code_context::collect_tool_paths(
                             arguments,
                             &active.cwd,
@@ -553,6 +561,7 @@ fn finish_turn(
         assistant_text: assistant.to_string(),
         session_path: path.display().to_string(),
         code_repositories,
+        produced_files: pending.produced_files.clone(),
     }
 }
 

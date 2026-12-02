@@ -11,6 +11,7 @@ const props = defineProps<{
   activeRepositoryId: string | null;
   allMemories: MemorySummary[];
   saving: boolean;
+  saveError?: string;
 }>();
 const emit = defineEmits<{ save: [input: MemoryInput]; cancel: [] }>();
 const draft = reactive({
@@ -118,6 +119,7 @@ defineExpose({ dirty, submit });
         </div>
       </details>
     </div>
+    <p v-if="saveError" class="inline-error" role="alert">{{ saveError }}</p>
     <footer class="editor-footer">
       <span>保存到本地 Markdown 文件 <kbd>⌘ / Ctrl S</kbd>
       </span>

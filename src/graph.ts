@@ -1,4 +1,4 @@
-import type { MemoryGraph, MemorySummary } from './types';
+import type { FileManifest, MemoryGraph, MemoryGraphEdge, MemorySummary } from './types';
 
 export type GraphRange = 0 | 1 | 2 | 3 | 4;
 export type GraphLabelDensity = '低' | '标准' | '高';
@@ -19,13 +19,22 @@ export function graphLabelVisibility(zoom: number, density: GraphLabelDensity): 
 
 export const REPOSITORY_COLORS = ['#3566f0', '#318899', '#7564be', '#bd803d', '#ba5981', '#4b8e68'] as const;
 
-export interface GraphIndex extends MemoryGraph {
-  byId: Map<string, MemorySummary>;
+export type GraphNode = (MemorySummary & { type: 'memory' }) |
+  (FileManifest & { type: 'file'; title: string; updatedAt: string });
+export type GraphNodeFilter = 'all' | GraphNode['type'];
+
+interface GraphNodes {
+  nodes: GraphNode[];
+  edges: MemoryGraphEdge[];
+}
+
+export interface GraphIndex extends GraphNodes {
+  byId: Map<string, GraphNode>;
   adjacency: Map<string, Set<string>>;
   degrees: Map<string, number>;
 }
 
-export interface GraphScope extends MemoryGraph {
+export interface GraphScope extends GraphNodes {
   distances: Map<string, number>;
   range: GraphRange;
   centerId: string | null;
@@ -38,14 +47,18 @@ export interface GraphPoint {
 }
 
 export function buildGraphIndex(graph: MemoryGraph): GraphIndex {
-  const byId = new Map(graph.nodes.map(node => [node.id, node]));
-  const adjacency = new Map(graph.nodes.map(node => [node.id, new Set<string>()]));
+  const nodes: GraphNode[] = [
+    ...graph.nodes.map(node => ({ ...node, type: 'memory' as const })),
+    ...(graph.files ?? []).map(file => ({ ...file, type: 'file' as const, title: file.name, updatedAt: file.lastCapturedAt ?? '' })),
+  ];
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const adjacency = new Map(nodes.map(node => [node.id, new Set<string>()]));
   for (const edge of graph.edges) {
     adjacency.get(edge.source)!.add(edge.target);
     adjacency.get(edge.target)!.add(edge.source);
   }
   const degrees = new Map([...adjacency].map(([id, neighbors]) => [id, neighbors.size]));
-  return { ...graph, byId, adjacency, degrees };
+  return { nodes, edges: graph.edges, byId, adjacency, degrees };
 }
 
 export function scopeGraph(index: GraphIndex, options: {
@@ -53,8 +66,13 @@ export function scopeGraph(index: GraphIndex, options: {
   showIsolated: boolean;
   centerId: string | null;
   range: GraphRange;
+  nodeType?: GraphNodeFilter;
 }): GraphScope {
-  const candidates = index.nodes.filter(node => !options.repositoryId || node.repositoryId === options.repositoryId);
+  const scopedMemories = new Set(index.nodes.filter(node =>
+    node.type === 'memory' && (!options.repositoryId || node.repositoryId === options.repositoryId)
+  ).map(node => node.id));
+  const candidates = index.nodes.filter(node => node.type === 'memory' ? scopedMemories.has(node.id)
+    : [...(index.adjacency.get(node.id) ?? [])].some(id => scopedMemories.has(id)));
   const candidateIds = new Set(candidates.map(node => node.id));
   const candidateEdges = index.edges.filter(edge => candidateIds.has(edge.source) && candidateIds.has(edge.target));
   const adjacency = new Map(candidates.map(node => [node.id, [] as string[]]));
@@ -64,7 +82,12 @@ export function scopeGraph(index: GraphIndex, options: {
   }
   const nodes = options.showIsolated ? candidates : candidates.filter(node => adjacency.get(node.id)!.length > 0);
   const distances = new Map<string, number>();
-  if (options.range === 0) return { nodes, edges: candidateEdges, distances, range: options.range, centerId: options.centerId };
+  const scope = (nodes: GraphNode[], edges: MemoryGraphEdge[]): GraphScope => {
+    const filtered = options.nodeType && options.nodeType !== 'all' ? nodes.filter(node => node.type === options.nodeType) : nodes;
+    const ids = new Set(filtered.map(node => node.id));
+    return { nodes: filtered, edges: edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)), distances, range: options.range, centerId: options.centerId };
+  };
+  if (options.range === 0) return scope(nodes, candidateEdges);
   if (!options.centerId || !nodes.some(node => node.id === options.centerId)) {
     return { nodes: [], edges: [], distances, range: options.range, centerId: options.centerId };
   }
@@ -82,13 +105,12 @@ export function scopeGraph(index: GraphIndex, options: {
     }
     frontier = next;
   }
-  return {
-    nodes: nodes.filter(node => distances.has(node.id)),
-    edges: candidateEdges.filter(edge => distances.has(edge.source) && distances.has(edge.target)),
-    distances,
-    range: options.range,
-    centerId: options.centerId,
-  };
+  return scope(nodes.filter(node => distances.has(node.id)), candidateEdges);
+}
+
+export function graphSearchText(node: GraphNode): string {
+  return node.type === 'file' ? `${node.title} ${node.originalPath} ${node.id}`
+    : `${node.title} ${node.id} ${node.summary} ${node.tags.join(' ')}`;
 }
 
 function hash(value: string): number {

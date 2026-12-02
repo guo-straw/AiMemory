@@ -310,6 +310,7 @@ fn turn(id: &str) -> CodexTurn {
         assistant_text: "每两秒查询任务状态，失败时保留原因。".into(),
         session_path: "/codex/sessions/rollout-test.jsonl".into(),
         code_repositories: Vec::new(),
+        produced_files: Default::default(),
     }
 }
 
