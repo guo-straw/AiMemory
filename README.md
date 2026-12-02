@@ -4,24 +4,25 @@
 
 知迹是一款 macOS 和 Windows 桌面应用，帮你找回代码背后的决定。它把 Codex 或 DeepSeek Harness 对话中的结论和原文依据保存为本地 Markdown，按 Git 仓库整理。换一个会话，编码助手也能通过模型上下文协议（MCP）查到这项决定，以及当时为什么这样做。
 
-**v0.2.8 发布亮点**
+**v0.2.9 发布亮点**
 
-- **记忆访问。** 按 Codex 会话和操作回看查询参数、知迹返回的记忆内容和原始 MCP 响应。
-- **侧栏和 MCP。** 收起侧栏后仍可用图标导航。知迹启动时会启动本机 MCP 服务。
-- **用量趋势。** 按模型配色堆叠 Tokens、记录数和参考费用。模型分布使用同一配色。
-- **安装与更新。** Windows 安装向导沿用旧版安装目录，提供中英文升级指引。应用内下载完成后可以直接打开安装包。
+- **记忆优先级与遗忘。** 在详情中切换核心、重要、常规和参考，卡片色条同步更新。手动设定的优先级会在自动归档后保留。遗忘后暂停向 AI 提供该记忆，随时可在详情中恢复。
+- **关键词搜索与旧记忆整理。** 工作台直接显示全部记忆，包含历史和已遗忘的记忆，支持本地关键词搜索。结果区分明确匹配和可能相关的候选，同一匹配层级按优先级排序。「整理旧记忆」可预览承接候选并对照依据，再决定是否应用。
+- **文件管理与星图。** 归档明确关联的设计资料时保存本地快照，内容变化才增加版本。可以在文件管理中浏览和打开备份，在星图中通过菱形查看文件及其关联。MCP 的 `read_memory` 返回关联快照的本机绝对路径，供 AI 按需读取。
+- **记忆包。** 导出 ZIP 时包含记忆、关联和已登记的文件版本，也可以继续导入旧版 JSON。迁移记忆库后，快照路径随新目录更新。
+- **通知。** 顶部浮层支持「全部已读」，需要处理的通知可直接打开对应页面。
 
-升级会沿用原来的记忆库、模型配置、主题配置和归档进度。[查看 v0.2.8 发布说明](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.8)
+升级会沿用原来的记忆库、模型配置、主题配置和归档进度。[查看 v0.2.9 发布说明](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.9)
 
-## 下载 v0.2.8
+## 下载 v0.2.9
 
 | 平台 | 安装包 |
 | --- | --- |
-| macOS · Apple 芯片（M 系列） | [下载 ARM64 DMG](https://github.com/guo-straw/AiMemory/releases/download/v0.2.8/KnowTrace_0.2.8_aarch64.dmg) |
-| macOS · Intel | [下载 x64 DMG](https://github.com/guo-straw/AiMemory/releases/download/v0.2.8/KnowTrace_0.2.8_x64.dmg) |
-| Windows · x64 | [下载安装程序](https://github.com/guo-straw/AiMemory/releases/download/v0.2.8/KnowTrace_0.2.8_x64-setup.exe) |
+| macOS · Apple 芯片（M 系列） | [下载 ARM64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.2.9/KnowTrace_0.2.9_aarch64.dmg) |
+| macOS · Intel | [下载 x64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.2.9/KnowTrace_0.2.9_x64.dmg) |
+| Windows · x64 | [下载安装程序](https://github.com/guo-straw/KnowTrace/releases/download/v0.2.9/KnowTrace_0.2.9_x64-setup.exe) |
 
-历史版本 [v0.2.7](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.7) · [v0.2.6](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.6) · [v0.2.5](https://github.com/guo-straw/AiMemory/releases/tag/v0.2.5)
+历史版本 [v0.2.8](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.8) · [v0.2.7](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.7) · [v0.2.6](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.6) · [v0.2.5](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.5)
 
 macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序未签名。
 
@@ -35,7 +36,7 @@ macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序�
 
 在示例项目里问「导出进度为什么改成轮询？」，可以查到当时的原因。旧代理会缓冲 SSE 响应，团队因此决定每两秒查询一次，任务结束或离开页面就停止。打开这条记忆，还能看到当时的原话。[查看示例数据](scripts/fixtures/graph-seed.json)
 
-- **按事项归档。** 开启自动归档后，知迹从所选 Codex、DeepSeek Harness 来源的已完成对话中提取有原文依据的决定。同一事项的后续进展会写回原记忆，多轮证据可以一起查阅。
+- **按事项归档。** 开启自动归档后，知迹从所选 Codex、DeepSeek Harness 来源的已完成对话中提取有原文依据的决定。归档会参考用户描述与已有结论，区分同一事项的后续进展和同一文件中的独立需求。同一事项的后续进展会写回原记忆，多轮证据可以一起查阅。
 - **保留人工修订。** 你改过的结论会继续用于展示和检索。后续归档可以补充依据，新的表述由你决定是否采用。
 - **先读摘要，再看依据。** 桌面工作台使用本地关键词查找记忆。MCP 查询默认返回最多五条摘要，可继续读指定章节或单轮引文。向量不可用时，MCP 仍可用本地关键词或完整 ID 查找。
 - **按代码归档和关联。** 同一轮涉及多个 Git 仓库时，前端、后端的记忆分别归入对应仓库。同一 Git 仓库中的代码仍归在一起；同文件的独立修改、功能依赖和跨仓库协作可以互相关联，在详情和记忆星图中沿关联阅读。
@@ -57,13 +58,6 @@ macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序�
 ![从仓库内查询，到语义或关键词检索，再到摘要、章节和原文依据](assets/readme/memory-retrieval.zh.png)
 
 </details>
-
-## 0.2.9 开发版
-
-- **记忆状态与优先级。** 工作台显示所选仓库的全部记忆，包含历史和已遗忘。核心等级由用户指定，手动设级后自动归档保留该等级。遗忘暂时停止向 AI 提供这条记忆，可在详情中恢复。可在「整理旧记忆」预览承接候选及依据，再选择应用。
-- **检索与续写。** 结果区分明确匹配和可能相关的候选。搜索先考虑相关性，再在相同层级内按优先级排序。自动归档会参考用户描述与已有结论，识别同一事项和同文件的独立需求。
-- **文件版本。** 归档明确关联的设计资料时保存本地快照，内容变化才增加版本。文件管理可浏览和打开备份，记忆星图用菱形表示文件、圆形表示记忆。MCP 的 `read_memory` 返回关联快照的绝对路径，AI 按需读取对应文件。
-- **记忆包。** 新版导出 ZIP，包含记忆、关联和已登记的文件版本，可继续导入旧版 JSON。迁移记忆库后，快照路径随新目录更新。
 
 ## 会话用量统计（Codex / DeepSeek Harness）
 
