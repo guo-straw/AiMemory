@@ -123,9 +123,14 @@ pub(crate) fn collect_paths(text: &str, cwd: &str, paths: &mut BTreeSet<PathBuf>
                 }
             }
         }
+        let path_body = if cfg!(windows) {
+            candidate.strip_prefix(r"\\?\").unwrap_or(candidate)
+        } else {
+            candidate
+        };
         if candidate.is_empty()
             || candidate.contains("://")
-            || candidate.contains(['\n', '*', '?', '$', '\0'])
+            || path_body.contains(['\n', '*', '?', '$', '\0'])
         {
             continue;
         }

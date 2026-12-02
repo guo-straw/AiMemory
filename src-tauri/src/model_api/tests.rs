@@ -451,10 +451,11 @@ async fn file_candidates_only_send_paths_and_only_selected_candidates_become_sna
     use crate::{pipeline::Pipeline, storage::Vault};
     use std::{fs, path::Path};
     let root = tempfile::tempdir().unwrap();
-    let file = root.path().canonicalize().unwrap().join("flow preview.svg");
+    let ordinary_path = root.path().join("flow preview.svg");
     let unrelated = root.path().join("only-read.svg");
-    fs::write(&file, b"<svg>fixture-bytes-never-sent</svg>").unwrap();
+    fs::write(&ordinary_path, b"<svg>fixture-bytes-never-sent</svg>").unwrap();
     fs::write(&unrelated, b"<svg/>").unwrap();
+    let file = ordinary_path.canonicalize().unwrap();
     let mut turn = turn();
     turn.cwd = root.path().display().to_string();
     turn.session_path = root.path().join("test-turn.jsonl").display().to_string();
@@ -462,6 +463,11 @@ async fn file_candidates_only_send_paths_and_only_selected_candidates_become_sna
     turn.user_text = format!("归档流程设计 [示意图](<{}>)。", file.display());
     turn.assistant_text = "确认保留流程图作为设计依据。".into();
     let path = file.display().to_string();
+    assert_eq!(turn.file_candidates(), vec![path.clone()]);
+    turn.assistant_text = format!(
+        "确认保留流程图作为设计依据。[示意图](<{}>)",
+        ordinary_path.display()
+    );
     let make_response = |file: &str| {
         let extracted = json!({"memories":[{
             "op":"create", "target_id":null, "title":"流程设计", "kind":"工作记录",
