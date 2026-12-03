@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayPath } from '../paths';
 import type { MemoryRecord } from '../types';
 import MarkdownView from './MarkdownView.vue';
 
@@ -9,7 +10,7 @@ const emit = defineEmits<{ adopt: [sourceId: string] }>();
 <template>
   <details v-if="memory.codePaths?.length" class="source-directory">
     <summary>涉及代码 · {{ memory.codePaths.length }} 个文件</summary>
-    <ul class="code-paths"><li v-for="path in memory.codePaths" :key="path"><code>{{ path }}</code></li></ul>
+    <ul class="code-paths"><li v-for="path in memory.codePaths" :key="path"><code>{{ displayPath(path) }}</code></li></ul>
   </details>
   <section v-if="memory.suggestions.length" class="conclusion-review" aria-label="结论与建议">
     <h2>当前结论 <small>{{ memory.conclusionOwner === 'manual' ? '人工确定' : '自动归档' }}</small></h2>

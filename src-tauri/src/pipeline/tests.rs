@@ -308,6 +308,8 @@ fn turn(id: &str) -> CodexTurn {
         repository_name: "frontend-web".into(),
         user_text: "任务完成或页面卸载时停止查询。".into(),
         assistant_text: "每两秒查询任务状态，失败时保留原因。".into(),
+        submission_receipt: None,
+        claim_receipts: Vec::new(),
         session_path: "/codex/sessions/rollout-test.jsonl".into(),
         code_repositories: Vec::new(),
         produced_files: Default::default(),
@@ -841,4 +843,85 @@ fn stale_vector_response_cannot_overwrite_a_new_retrieval_input() {
         )
         .unwrap();
     assert_eq!(saved_hash, current.input_hash);
+}
+
+#[test]
+fn submitted_results_are_adopted_once_and_invalid_evidence_falls_back() {
+    let root = fixture();
+    let mut vault = Vault::open(root.path()).unwrap();
+    let mut pipeline = Pipeline::open(root.path()).unwrap();
+    let mut source = turn("submitted");
+    source.cwd = root.path().display().to_string();
+    let mut memory = extraction().memories.remove(0);
+    memory.op = Some(crate::model_api::ArchiveOp::Create);
+    let receipt = pipeline.submit_memory(&source.cwd, &[memory.clone()]).unwrap();
+    source.submission_receipt = Some(receipt.clone());
+    ingest(&mut pipeline, &source);
+    assert!(pipeline.next_turn().unwrap().is_none());
+    pipeline.materialize(&mut vault).unwrap();
+    assert_eq!(vault.search(None, "").unwrap().len(), 1);
+    drop(pipeline);
+    let mut pipeline = Pipeline::open(root.path()).unwrap();
+    ingest(&mut pipeline, &source);
+    pipeline.materialize(&mut vault).unwrap();
+    assert_eq!(vault.search(None, "").unwrap().len(), 1);
+    let mut replay = turn("different-turn");
+    replay.cwd = source.cwd.clone();
+    replay.submission_receipt = Some(receipt);
+    ingest(&mut pipeline, &replay);
+    assert_eq!(pipeline.next_turn().unwrap().unwrap().source_id, replay.source_id);
+    let mut invalid = turn("invalid");
+    invalid.cwd = source.cwd.clone();
+    memory.evidence = "提交本身中的伪造证据".into();
+    invalid.submission_receipt = Some(pipeline.submit_memory(&invalid.cwd, &[memory]).unwrap());
+    ingest(&mut pipeline, &invalid);
+    let status = pipeline.status(true, None, false, None).unwrap();
+    assert_eq!(status.assistant_turns, 1);
+    assert_eq!(status.recent_turns.iter().find(|turn| turn.turn_id == "invalid").unwrap().fallback_reason.as_deref(), Some("invalid_submission"));
+    let mut empty = turn("empty");
+    empty.cwd = source.cwd.clone();
+    empty.submission_receipt = Some(pipeline.submit_memory(&empty.cwd, &[]).unwrap());
+    ingest(&mut pipeline, &empty);
+    pipeline.materialize(&mut vault).unwrap();
+    assert_eq!(vault.search(None, "").unwrap().len(), 1);
+    assert_eq!(pipeline.status(true, None, false, None).unwrap().assistant_turns, 2);
+}
+
+#[test]
+fn extraction_complete_from_preserves_assistant_source_and_unknown_usage_flag() {
+    let root = fixture();
+    let _vault = Vault::open(root.path()).unwrap();
+    let mut pipeline = Pipeline::open(root.path()).unwrap();
+    let mut source = turn("adopted");
+    source.cwd = root.path().display().to_string();
+    let mut memory = extraction().memories.remove(0);
+    memory.op = Some(crate::model_api::ArchiveOp::Create);
+    source.submission_receipt = Some(pipeline.submit_memory(&source.cwd, &[memory]).unwrap());
+    ingest(&mut pipeline, &source);
+
+    pipeline
+        .extraction_complete_from(&source.source_id, &extraction(), "api")
+        .unwrap();
+    let status = pipeline.status(true, None, false, None).unwrap();
+    assert_eq!(status.assistant_turns, 1);
+    assert_eq!(status.api_turns, 0);
+    assert_eq!(status.recent_turns[0].archive_source.as_deref(), Some("assistant"));
+
+    let fallback = turn("fallback-unknown-usage");
+    ingest(&mut pipeline, &fallback);
+    pipeline.mark_extracting(&fallback.source_id).unwrap();
+    pipeline.extraction_failed(&fallback.source_id, "interrupted").unwrap();
+    pipeline.retry_failed().unwrap();
+    pipeline
+        .extraction_complete_from(&fallback.source_id, &extraction(), "cli")
+        .unwrap();
+    let status = pipeline.status(true, None, false, None).unwrap();
+    assert!(status.usage_incomplete);
+    let turn_status = status
+        .recent_turns
+        .iter()
+        .find(|t| t.source_id == fallback.source_id)
+        .unwrap();
+    assert_eq!(turn_status.archive_source.as_deref(), Some("cli"));
+    assert!(turn_status.usage_incomplete);
 }

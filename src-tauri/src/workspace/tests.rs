@@ -71,6 +71,8 @@ fn service() -> ServiceCredentials {
 
 fn turn() -> CodexTurn {
     CodexTurn {
+        submission_receipt: None,
+        claim_receipts: Vec::new(),
         source_id: "codex:migration-session:turn-1".into(),
         session_id: "migration-session".into(),
         turn_id: "turn-1".into(),
@@ -434,6 +436,8 @@ fn refuses_in_flight_work_then_migrates_after_its_result_is_saved() {
     let source = state.workspace_root().unwrap().unwrap();
     prepare_memories(&state);
     let turn = CodexTurn {
+        submission_receipt: None,
+        claim_receipts: Vec::new(),
         source_id: "codex:migration-session:turn-2".into(),
         turn_id: "turn-2".into(),
         ..turn()

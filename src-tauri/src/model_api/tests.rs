@@ -176,6 +176,8 @@ fn serve_bodies(
 
 fn turn() -> CodexTurn {
     CodexTurn {
+        submission_receipt: None,
+        claim_receipts: Vec::new(),
         source_id: "session:turn".into(),
         session_id: "session".into(),
         turn_id: "turn".into(),
@@ -312,7 +314,7 @@ async fn embedding_uses_float_format_and_distinguishes_missing_usage() {
 async fn test_connection_uses_configured_chat_endpoint() {
     let (service, request) = serve(
         200,
-        json!({"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}),
+        json!({"choices":[{"message":{"content":"{\"memories\":[]}"}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}),
     );
     let result = test_connection(&service, ServiceKind::Chat).await.unwrap();
     let request = request.recv().unwrap();
@@ -408,7 +410,7 @@ async fn model_listing_uses_get_and_reports_invalid_payloads() {
         json!({"data":[{"id":"z-model"},{"id":"a-model"},{"id":"z-model"}]}),
     );
     assert_eq!(
-        list_models(&service).await.unwrap(),
+        list_models(&service, ServiceKind::Chat).await.unwrap(),
         vec!["a-model", "z-model"]
     );
     let request = request.recv().unwrap();
@@ -419,16 +421,19 @@ async fn model_listing_uses_get_and_reports_invalid_payloads() {
         .contains("authorization: bearer test-only-key"));
     assert!(request.body.is_null());
     let (service, _request) = serve(200, json!({"models":["other-format"]}));
-    assert!(list_models(&service)
+    assert!(list_models(&service, ServiceKind::Chat)
         .await
         .unwrap_err()
         .contains("有效模型列表"));
 }
 
 #[tokio::test]
-async fn deepseek_test_and_extraction_use_its_chat_parameters() {
+async fn deepseek_named_model_on_other_endpoint_keeps_openai_parameters() {
     let (mut service, requests) = serve_responses(vec![
-        (200, json!({"choices":[{"message":{"content":"OK"}}]})),
+        (
+            200,
+            json!({"choices":[{"message":{"content":"{\"memories\":[]}"}}]}),
+        ),
         (
             200,
             json!({"choices":[{"message":{"content":"{\"memories\":[]}"}}]}),
@@ -440,9 +445,9 @@ async fn deepseek_test_and_extraction_use_its_chat_parameters() {
     for expected_limit in [1024, 3000] {
         let request = requests.recv().unwrap();
         assert_eq!(request.body["model"], "deepseek-flash");
-        assert_eq!(request.body["max_tokens"], expected_limit);
-        assert_eq!(request.body["thinking"]["type"], "disabled");
-        assert!(request.body.get("max_completion_tokens").is_none());
+        assert_eq!(request.body["max_completion_tokens"], expected_limit);
+        assert!(request.body.get("thinking").is_none());
+        assert!(request.body.get("max_tokens").is_none());
     }
 }
 
@@ -524,4 +529,83 @@ async fn file_candidates_only_send_paths_and_only_selected_candidates_become_sna
         fs::read(snapshot).unwrap(),
         b"<svg>fixture-bytes-never-sent</svg>"
     );
+}
+
+#[test]
+fn deepseek_protocol_depends_on_endpoint_not_model_name() {
+    assert!(is_deepseek_endpoint("https://api.deepseek.com/v1"));
+    assert!(!is_deepseek_endpoint("https://aihubmix.com/v1"));
+    assert!(!is_deepseek_endpoint("https://api.deepseek.com.example/v1"));
+}
+
+#[test]
+#[ignore = "calls an authenticated independent CLI with gpt-6.1-terra"]
+fn live_prompt_quality_and_cost_comparison() {
+    use crate::code_context::CodeRepository;
+    let mut turn = turn();
+    turn.user_text = "导出进度仍每两秒查询一次，终态停止。前端还要支持 PNG 头像上传；后端需要把导出结果保存七天。".into();
+    turn.assistant_text =
+        "已实现：导出页卸载时清理计时器；头像支持 PNG；后端导出文件保留七天。尚未发布。".into();
+    turn.code_repositories = vec![
+        CodeRepository {
+            id: "front".into(),
+            name: "front".into(),
+            remote: "https://github.com/test/front".into(),
+            root: "/project/front".into(),
+            files: vec!["src/export.ts".into(), "src/avatar.ts".into()],
+        },
+        CodeRepository {
+            id: "back".into(),
+            name: "back".into(),
+            remote: "https://github.com/test/back".into(),
+            root: "/project/back".into(),
+            files: vec!["src/export.ts".into()],
+        },
+    ];
+    let topics = [ArchiveTopic {
+        id: "ARC-export".into(),
+        repository_id: "front".into(),
+        title: "导出进度轮询".into(),
+        summary: "每两秒查询任务，终态停止。".into(),
+        can_update: true,
+        ..Default::default()
+    }];
+    let (optimized, _) = extraction_prompt(&turn, &topics);
+    let comparison_dir = std::path::PathBuf::from(std::env::var("KNOWTRACE_TEST_COMPARISON_DIR").unwrap());
+    let old = std::fs::read_to_string(comparison_dir.join("baseline-prompt.txt")).unwrap();
+    let (user, _) = bounded_material(&turn.user_text, 8_000);
+    let (assistant, _) = bounded_material(&turn.assistant_text, 16_000);
+    let material = json!({"user": user, "assistant": assistant, "repositories": turn.repositories(), "topics": topics, "file_candidates": turn.file_candidates()});
+    let baseline = format!("{}\n{}", old, material);
+    let path = std::env::var("KNOWTRACE_TEST_CODEX").unwrap();
+    let mut reports = Vec::new();
+    for (name, prompt) in [("baseline", baseline), ("optimized", optimized)] {
+        let result = match crate::codex_cli::extract(&path, "gpt-6.1-terra", &prompt) {
+            Ok(result) => result,
+            Err(error) => panic!("{name}: {}", error.message),
+        };
+        let parsed = parse_extraction(&result.content, &turn, &topics).unwrap();
+        let update = parsed.iter().any(|m| {
+            m.op == Some(ArchiveOp::Update)
+                && m.target_id.as_deref() == Some("ARC-export")
+                && m.repository_id.as_deref() == Some("front")
+        });
+        let front_create = parsed.iter().any(|m| {
+            m.op == Some(ArchiveOp::Create) && m.repository_id.as_deref() == Some("front")
+        });
+        let back_create = parsed
+            .iter()
+            .any(|m| m.op == Some(ArchiveOp::Create) && m.repository_id.as_deref() == Some("back"));
+        let report = json!({"variant":name,"promptChars":prompt.chars().count(),"promptBytes":prompt.len(),"usage":result.usage,"update":update,"frontCreate":front_create,"backCreate":back_create,"memories":parsed});
+        eprintln!("{}", report);
+        reports.push(report);
+    }
+    std::fs::write(
+        comparison_dir.join("prompt-comparison.json"),
+        serde_json::to_vec_pretty(&reports).unwrap(),
+    )
+    .unwrap();
+    assert!(reports
+        .iter()
+        .all(|r| r["update"] == true && r["frontCreate"] == true && r["backCreate"] == true));
 }

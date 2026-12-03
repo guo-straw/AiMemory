@@ -36,6 +36,7 @@ pub struct Cursor {
 pub struct Batch {
     pub cursor: Cursor,
     pub turns: Vec<CodexTurn>,
+    pub ended_claims: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -343,6 +344,7 @@ pub fn read_turns(path: &Path, cursor: &Cursor, enabled_at: &str) -> Result<Batc
         return Ok(Batch {
             cursor: cursor.clone(),
             turns: Vec::new(),
+            ended_claims: Vec::new(),
             warnings: Vec::new(),
         });
     }
@@ -355,13 +357,14 @@ pub fn read_turns(path: &Path, cursor: &Cursor, enabled_at: &str) -> Result<Batc
         ));
     }
     // Rebuild changed files, including open turns; stable source IDs let the pipeline deduplicate replays.
-    let turns = archive_turns(path, &log, enabled_at);
+    let (turns, ended_claims) = archive_turns(path, &log, enabled_at);
     Ok(Batch {
         cursor: Cursor {
             offset: log.offset,
             revision,
         },
         turns,
+        ended_claims,
         warnings,
     })
 }
@@ -371,18 +374,23 @@ struct PendingTurn {
     cwd: String,
     user_messages: Vec<String>,
     final_text: Option<String>,
+    submission_call: Option<String>,
+    submission_receipt: Option<String>,
+    claim_calls: Vec<String>,
+    claim_receipts: Vec<String>,
     code_paths: BTreeSet<PathBuf>,
     produced_files: BTreeSet<PathBuf>,
 }
 
-fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Vec<CodexTurn> {
+fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> (Vec<CodexTurn>, Vec<String>) {
     if log.header["origin"] == "subagent" {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let id = log.header["id"].as_str().unwrap_or_default();
     let mut cwd = log.header["cwd"].as_str().unwrap_or_default().to_string();
     let mut active: Option<PendingTurn> = None;
     let mut turns = Vec::new();
+    let mut ended_claims = Vec::new();
     for event in &log.events {
         let value = &event.value;
         let data = &value["data"];
@@ -412,6 +420,10 @@ fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Ve
                         cwd: cwd.clone(),
                         user_messages: Vec::new(),
                         final_text: None,
+                        submission_call: None,
+                        submission_receipt: None,
+                        claim_calls: Vec::new(),
+                        claim_receipts: Vec::new(),
                         produced_files: BTreeSet::new(),
                         code_paths: if cwd.is_empty() {
                             BTreeSet::new()
@@ -456,6 +468,13 @@ fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Ve
                     .as_mut()
                     .filter(|active| data["turn"].as_u64() == Some(active.id))
                 {
+                    if data["name"].as_str().is_some_and(|name| name == "claim_memory_task" || name.ends_with("__claim_memory_task")) {
+                        if let Some(id) = data["callId"].as_str() { active.claim_calls.push(id.to_owned()); }
+                    }
+                    if data["name"].as_str().is_some_and(|name| name == "submit_memory" || name.ends_with("__submit_memory")) {
+                        active.submission_call = data["callId"].as_str().map(str::to_owned);
+                        active.submission_receipt = Some(String::new());
+                    }
                     if let Some(arguments) = data["arguments"].as_str() {
                         crate::code_context::collect_written_paths(
                             data["name"].as_str().unwrap_or_default(),
@@ -471,6 +490,19 @@ fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Ve
                     }
                 }
             }
+            "tool/result" => {
+                if let Some(active) = active.as_mut().filter(|active| data["turn"].as_u64() == Some(active.id)) {
+                    if let Some(id) = data["message"]["toolCallId"].as_str() {
+                        if active.claim_calls.iter().any(|call| call == id) {
+                            active.claim_receipts.extend(codex::claim_receipts(&data["message"]));
+                            active.claim_calls.retain(|call| call != id);
+                        }
+                    }
+                    if active.submission_call.as_deref() == data["message"]["toolCallId"].as_str() && active.submission_call.is_some() {
+                        active.submission_receipt = Some(codex::submission_receipt(&data["message"]).unwrap_or_default());
+                    }
+                }
+            }
             "turn/end" => {
                 if active
                     .as_ref()
@@ -479,6 +511,7 @@ fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Ve
                     continue;
                 }
                 let pending = active.take().unwrap();
+                ended_claims.extend(pending.claim_receipts.iter().cloned());
                 if data["reason"]["kind"] != "completed" || pending.user_messages.is_empty() {
                     continue;
                 }
@@ -491,7 +524,7 @@ fn archive_turns(path: &Path, log: &SessionLog, enabled_at: DateTime<Utc>) -> Ve
             _ => {}
         }
     }
-    turns
+    (turns, ended_claims)
 }
 
 fn message_text(message: &Value) -> String {
@@ -560,6 +593,8 @@ fn finish_turn(
         user_text: pending.user_messages.join("\n\n"),
         assistant_text: assistant.to_string(),
         session_path: path.display().to_string(),
+        submission_receipt: pending.submission_receipt.clone(),
+        claim_receipts: pending.claim_receipts.clone(),
         code_repositories,
         produced_files: pending.produced_files.clone(),
     }

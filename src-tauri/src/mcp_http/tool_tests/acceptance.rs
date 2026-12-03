@@ -306,7 +306,8 @@ async fn fixed_corpus_http_and_single_save_acceptance() {
                 },
                 codex_directory: base.join("codex").display().to_string(),
                 harness_directory: base.join("harness").display().to_string(),
-                archive_sources: vec!["codex".into()],
+                chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
+            archive_sources: vec!["codex".into()],
                 archive_enabled: false,
                 run_in_background: false,
             })

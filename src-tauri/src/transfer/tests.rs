@@ -14,6 +14,7 @@ fn fixture() -> tempfile::TempDir {
 
 fn config() -> AppConfig {
     AppConfig {
+        chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
         chat: ServiceConfig {
             provider: None,
             base_url: "https://api.openai.com/v1".into(),

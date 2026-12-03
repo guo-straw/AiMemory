@@ -78,6 +78,8 @@ impl Vault {
                     id: repository.id.clone(),
                     name: repository.name.clone(),
                     remote: repository.remote.clone(),
+                    basis: Some(repository.basis.clone()),
+                    root: repository.root.clone(),
                 })
                 .collect(),
         })
@@ -112,6 +114,7 @@ impl Vault {
                 id,
                 name: portable.name,
                 remote,
+                basis: portable.basis.unwrap_or_else(|| "git".into()), root: portable.root,
                 memory_count: 0,
             };
             if repositories
@@ -158,6 +161,7 @@ impl Vault {
                         id: repository_id(&remote),
                         name: remote.rsplit('/').next().unwrap_or("repository").into(),
                         remote,
+                        basis: "git".into(), root: None,
                         memory_count: 0,
                     })
                     .clone()

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayPath } from '../paths';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { ArrowLeft, Check, Clock3, FileText, FolderOpen, GitBranch, History, Link2, RefreshCw, Search, X } from 'lucide-vue-next';
 import { changeMemoryFile, fileList, memoryRead, openAttachment } from '../api';
@@ -164,7 +165,7 @@ onMounted(load);
               </div>
               <div class="file-origin">
                 <span>原始路径</span>
-                <p>{{ selected.originalPath }}</p>
+                <p>{{ displayPath(selected.originalPath) }}</p>
               </div>
             </header>
 

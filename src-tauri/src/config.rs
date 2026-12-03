@@ -50,6 +50,35 @@ pub struct ServiceConfig {
     pub has_api_key: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderRoot {
+    pub id: String,
+    pub path: String,
+}
+
+impl<'de> Deserialize<'de> for FolderRoot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Input {
+            Legacy(String),
+            Current {
+                #[serde(default)]
+                id: String,
+                path: String,
+            },
+        }
+        Ok(match Input::deserialize(deserializer)? {
+            Input::Legacy(path) => FolderRoot {
+                id: format!("folder-{}", &blake3::hash(path.as_bytes()).to_hex()[..24]),
+                path,
+            },
+            Input::Current { id, path } => FolderRoot { id, path },
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -66,8 +95,24 @@ pub struct AppConfig {
     pub archive_started_at: Option<String>,
     #[serde(default)]
     pub run_in_background: bool,
+    #[serde(default = "default_chat_backend")]
+    pub chat_backend: String,
+    #[serde(default)]
+    pub codex_cli_path: String,
+    #[serde(default)]
+    pub codex_cli_model: String,
+    #[serde(default = "default_repository_mode")]
+    pub repository_mode: String,
+    #[serde(default)]
+    pub repository_roots: Vec<FolderRoot>,
 }
 
+fn default_chat_backend() -> String {
+    "api".into()
+}
+fn default_repository_mode() -> String {
+    "git".into()
+}
 pub type SettingsView = AppConfig;
 
 fn default_harness_directory_value() -> String {
@@ -91,6 +136,7 @@ impl AppConfig {
 pub enum ServiceProvider {
     Openai,
     Deepseek,
+    Aihubmix,
     Custom,
 }
 
@@ -115,6 +161,16 @@ pub struct UpdateSettings {
     pub archive_sources: Vec<String>,
     pub archive_enabled: bool,
     pub run_in_background: bool,
+    #[serde(default = "default_chat_backend")]
+    pub chat_backend: String,
+    #[serde(default)]
+    pub codex_cli_path: String,
+    #[serde(default)]
+    pub codex_cli_model: String,
+    #[serde(default = "default_repository_mode")]
+    pub repository_mode: String,
+    #[serde(default)]
+    pub repository_roots: Vec<FolderRoot>,
 }
 
 #[derive(Clone)]
@@ -158,6 +214,11 @@ impl SettingsStore {
                 archive_enabled: false,
                 archive_started_at: None,
                 run_in_background: false,
+                chat_backend: default_chat_backend(),
+                codex_cli_path: String::new(),
+                codex_cli_model: String::new(),
+                repository_mode: default_repository_mode(),
+                repository_roots: Vec::new(),
             },
             Err(error) => return Err(format!("无法读取 API 配置：{error}")),
         };
@@ -206,6 +267,35 @@ impl SettingsStore {
             &input.archive_sources,
             input.archive_enabled,
         )?;
+        if !matches!(input.chat_backend.as_str(), "api" | "codexCli") {
+            return Err("聊天服务类型无效".into());
+        }
+        if !matches!(input.repository_mode.as_str(), "git" | "folder") {
+            return Err("仓库依据无效".into());
+        }
+        for root in &mut input.repository_roots {
+            let path = Path::new(root.path.trim())
+                .canonicalize()
+                .map_err(|e| format!("项目目录 {} 无法访问：{e}", root.path))?;
+            if !path.is_dir() {
+                return Err(format!("项目目录不是文件夹：{}", path.display()));
+            }
+            root.path = path.display().to_string();
+            if root.id.is_empty() {
+                root.id = format!("folder-{}", uuid::Uuid::new_v4().simple());
+            }
+            if !root.id.starts_with("folder-") || root.id.contains(['/', '\\']) {
+                return Err("文件夹身份无效".into());
+            }
+        }
+        for (index, root) in input.repository_roots.iter().enumerate() {
+            if input.repository_roots[..index]
+                .iter()
+                .any(|other| other.id == root.id || other.path == root.path)
+            {
+                return Err("项目目录或身份重复".into());
+            }
+        }
         let mut next = AppConfig {
             chat,
             embedding,
@@ -217,6 +307,11 @@ impl SettingsStore {
             archive_enabled: input.archive_enabled,
             archive_started_at: self.config.archive_started_at.clone(),
             run_in_background: input.run_in_background,
+            chat_backend: input.chat_backend,
+            codex_cli_path: input.codex_cli_path,
+            codex_cli_model: input.codex_cli_model,
+            repository_mode: input.repository_mode,
+            repository_roots: input.repository_roots,
         };
         let mut changed = Vec::new();
         let result = (|| {

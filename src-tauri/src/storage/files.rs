@@ -147,6 +147,27 @@ impl Vault {
         transaction.commit().map_err(|e| e.to_string())
     }
 
+    pub(super) fn update_file_repository(
+        &mut self,
+        previous: &str,
+        updated: &str,
+    ) -> Result<(), String> {
+        for mut file in self
+            .manifests()?
+            .into_iter()
+            .filter(|file| file.repository_id == previous)
+        {
+            file.repository_id = updated.into();
+            let payload = serde_json::to_string(&file).map_err(|e| e.to_string())?;
+            write_atomic(
+                &self.files_root().join(&file.id).join("manifest.json"),
+                payload.as_bytes(),
+            )?;
+            index_manifest(&self.db, &file.id, &payload).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn manifest(&self, id: &str) -> Result<FileManifest, String> {
         if !valid_file_id(id) {
             return Err("文件标识无效".into());
@@ -436,8 +457,7 @@ impl Vault {
         let id = prior_id
             .map(str::to_owned)
             .unwrap_or_else(|| format!("FILE-{}", blake3::hash(identity.as_bytes()).to_hex()));
-        let folder = self.files_root().join(&id);
-        let manifest_path = folder.join("manifest.json");
+        let owner = project.map_or(repository, |(id, _)| id);
         let now = Utc::now().to_rfc3339();
         let mut link = AttachmentLink {
             file_id: id.clone(),
@@ -449,11 +469,23 @@ impl Vault {
             error: None,
         };
         let result = (|| {
+            if prior_id.is_none() {
+                let registered: Option<String> = self.db.query_row(
+                    "SELECT id FROM registered_files WHERE json_extract(payload,'$.repositoryId')=?1
+                    AND json_extract(payload,'$.originalPath')=?2 ORDER BY id LIMIT 1",
+                    params![owner, link.original_path], |row| row.get(0),
+                ).optional().map_err(io::Error::other)?;
+                if let Some(id) = registered {
+                    link.file_id = id;
+                }
+            }
+            let id = &link.file_id;
+            let folder = self.files_root().join(id);
+            let manifest_path = folder.join("manifest.json");
             let mut file = match read_manifest(&manifest_path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    let owner = project.map_or(repository, |(id, _)| id);
-                    manifest_for_path(&id, source, owner)
+                    manifest_for_path(id, source, owner)
                 }
                 Err(error) => return Err(error),
             };
@@ -468,7 +500,7 @@ impl Vault {
             }
             let payload = serde_json::to_string(&file)?;
             write_atomic(&manifest_path, payload.as_bytes()).map_err(io::Error::other)?;
-            index_manifest(&self.db, &id, &payload).map_err(io::Error::other)?;
+            index_manifest(&self.db, id, &payload).map_err(io::Error::other)?;
             snapshot
         })();
         match result {
@@ -477,6 +509,7 @@ impl Vault {
         }
         link
     }
+
 }
 
 fn index_manifest(db: &Connection, id: &str, payload: &str) -> rusqlite::Result<()> {

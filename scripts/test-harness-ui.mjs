@@ -173,9 +173,41 @@ const { default: UsagePanel } = await import('../src/components/UsagePanel.vue')
 const { getArchiveSidebarState } = await import('../src/archive-sidebar.ts');
 const usage = await import('../src/usage.ts');
 const api = await import('../src/api.ts');
+const { displayPath } = await import('../src/paths.ts');
 
 try {
+  for (const [input, expected] of [
+    [String.raw`\\?\D:\KnowTrace\data`, String.raw`D:\KnowTrace\data`],
+    [String.raw`\\?\c:\设计资料\首页.png`, String.raw`c:\设计资料\首页.png`],
+    [String.raw`\\?\UNC\nas\记忆库`, String.raw`\\nas\记忆库`],
+    [String.raw`\\?\unc\nas\记忆库`, String.raw`\\nas\记忆库`],
+    [String.raw`D:\KnowTrace\data`, String.raw`D:\KnowTrace\data`],
+    [String.raw`\\nas\记忆库`, String.raw`\\nas\记忆库`],
+    ['/Volumes/Test/知迹', '/Volumes/Test/知迹'],
+    ['repo/design.png', 'repo/design.png'],
+    ['', ''],
+  ]) assert.equal(displayPath(input), expected);
+  const windowsRoot = String.raw`\\?\D:\KnowTrace\data`;
+  const windowsCodex = String.raw`\\?\C:\Users\test-user\.codex`;
+  const windowsHarness = String.raw`\\?\UNC\nas\harness`;
   const service = { baseUrl: 'https://example.invalid/v1', model: 'same-model', hasApiKey: true };
+  const windowsSaves = [];
+  const windows = mount(SettingsPanel, {
+    settings: { chat: service, embedding: service, codexDirectory: windowsCodex, harnessDirectory: windowsHarness, archiveSources: ['codex'], archiveEnabled: false, runInBackground: false },
+    workspace: { root: windowsRoot, repositories: [], warnings: [] }, saving: false, loading: false,
+    onSave: input => windowsSaves.push(input),
+  });
+  await settle();
+  assert.equal(text(byId(windows.root, 'workspace-path')), String.raw`D:\KnowTrace\data`);
+  assert.equal(text(byId(windows.root, 'codex-directory')), String.raw`C:\Users\test-user\.codex`);
+  assert.equal(text(byId(windows.root, 'harness-directory')), String.raw`\\nas\harness`);
+  clickNode(byId(windows.root, 'settings-tab-archive')); await settle();
+  clickNode(byId(windows.root, 'save-settings')); await settle();
+  assert.equal(windowsSaves.at(-1).codexDirectory, windowsCodex, 'display formatting must not rewrite saved filesystem paths');
+  assert.equal(windowsSaves.at(-1).harnessDirectory, windowsHarness);
+  assert.equal(windows.props.workspace.root, windowsRoot);
+  windows.close();
+
   const legacySettings = { chat: service, embedding: service, codexDirectory: '/old/codex', archiveEnabled: true, archiveStartedAt: null, runInBackground: false };
   const saves = [];
   const settings = mount(SettingsPanel, { settings: legacySettings, workspace: { root: '/vault', repositories: [], warnings: [] }, saving: false, loading: false, onSave: input => saves.push(input) });

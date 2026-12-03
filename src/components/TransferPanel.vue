@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayPath } from '../paths';
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Download, FileJson, FileText, Info, Link2, RefreshCw, Settings2, Upload } from 'lucide-vue-next';
 import type { AppSettings, Workspace } from '../types';
@@ -127,7 +128,7 @@ defineExpose({ busy });
     </header>
 
     <p v-if="error" class="inline-error transfer-error" role="alert" data-testid="transfer-error">{{ error }}</p>
-    <div v-if="message && !preview" class="transfer-message" role="status" data-testid="transfer-result"><Check :size="16" /><div><span>{{ message }}</span><p v-if="exportPath" class="transfer-path" data-testid="transfer-export-path">{{ exportPath }}</p></div></div>
+    <div v-if="message && !preview" class="transfer-message" role="status" data-testid="transfer-result"><Check :size="16" /><div><span>{{ message }}</span><p v-if="exportPath" class="transfer-path" data-testid="transfer-export-path">{{ displayPath(exportPath) }}</p></div></div>
 
     <div v-if="!preview" class="transfer-layout">
       <div class="transfer-packages">

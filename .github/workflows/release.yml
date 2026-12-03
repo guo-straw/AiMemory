@@ -9,7 +9,7 @@ on:
       releaseTag:
         description: Release tag matching the project version
         required: true
-        default: v0.2.9
+        default: v0.3.0
         type: string
 
 permissions:
@@ -90,6 +90,8 @@ jobs:
         run: pnpm test:model-services
       - name: Check Harness and settings UI behavior
         run: pnpm test:harness-ui
+      - name: Check 0.3.0 UI behavior
+        run: node scripts/test-030-ui.mjs
       - name: Check official usage price rules
         run: pnpm test:usage-prices
       - name: Test storage and built-in MCP
@@ -119,17 +121,17 @@ jobs:
           assert.equal(installers.length, 1, 'Expected one installer for this target');
           for (const path of installers) copyFileSync(path, join('release-assets', basename(path)));
           JS
-      - name: Verify Windows in-place upgrade from v0.2.8
+      - name: Verify Windows in-place upgrade from v0.2.9
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 5
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          $baseline = Join-Path $env:RUNNER_TEMP 'KnowTrace_0.2.8_x64-setup.exe'
-          Invoke-WebRequest 'https://github.com/guo-straw/AiMemory/releases/download/v0.2.8/KnowTrace_0.2.8_x64-setup.exe' -OutFile $baseline
-          if ((Get-FileHash $baseline).Hash -ne 'd23d23e6861a4b9f3b3039d1a35b81af4ca5af0e1c7d500a56a33547341ac89b') {
-            throw 'Unexpected v0.2.8 installer checksum'
+          $baseline = Join-Path $env:RUNNER_TEMP 'KnowTrace_0.2.9_x64-setup.exe'
+          Invoke-WebRequest 'https://github.com/guo-straw/KnowTrace/releases/download/v0.2.9/KnowTrace_0.2.9_x64-setup.exe' -OutFile $baseline
+          if ((Get-FileHash $baseline).Hash -ne 'f32d7684142737c5c6503e88a8c7bd9db3424e0bf0d3cd81a94aa299e0f2a864') {
+            throw 'Unexpected v0.2.9 installer checksum'
           }
 
           function Invoke-KnowTraceSetup($installer, $options) {
@@ -140,7 +142,7 @@ jobs:
           $location = Join-Path $env:RUNNER_TEMP 'KnowTrace upgrade check'
           Invoke-KnowTraceSetup $baseline "/S /D=$location"
           $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\KnowTrace'
-          if ((Get-ItemProperty $registration).DisplayVersion -ne '0.2.8') { throw 'Baseline install did not complete' }
+          if ((Get-ItemProperty $registration).DisplayVersion -ne '0.2.9') { throw 'Baseline install did not complete' }
 
           $data = Join-Path $env:APPDATA 'app.aimemory.desktop'
           New-Item -ItemType Directory -Force -Path $data | Out-Null
@@ -182,10 +184,12 @@ jobs:
           cat > release-notes.md <<'NOTES'
           ## 本次更新
 
-          - 记忆详情可切换四级优先级和可恢复的遗忘状态。卡片色条同步显示状态，工作台直接显示全部记忆并支持本地关键词搜索。
-          - 新增文件管理。归档可备份明确关联的设计文件，内容变化才新增快照。记忆星图用菱形标出文件，MCP 可提供关联版本的本机路径。
-          - 「整理旧记忆」支持预览候选、对照结论与依据，再应用承接关系。
-          - 通知集中在顶部浮层。待处理事项可直达对应页面，支持一键全部已读。
+          - 助手可通过 MCP 提交本轮记忆；成功轮次结束并校验通过后直接采用，缺失或无效时由配置的聊天 API 或独立 Codex CLI 补归档，CLI 失败时可由 API 兜底。
+          - 在线向量由独立队列生成并支持重试，查询向量可复用缓存；向量服务不可用时回退本地关键词检索。
+          - 新增 Git 仓库与项目文件夹两种归属模式，未匹配的轮次可待关联；支持编辑项目名称及 Git 远程地址。
+          - 新增主题工作台、助手主题草稿与整理任务，支持追踪来源变化和按需读取依据。
+          - 模型服务新增 AiHubMix 和独立 Codex CLI 选项；Codex 与 DeepSeek Harness 支持一键写入 MCP 规则。
+          - 归档用量按助手、CLI、聊天 API、记忆向量、查询向量与模型测试分项展示，并优化 Windows 路径与记忆星图显示。
 
           ## 安装与升级
 

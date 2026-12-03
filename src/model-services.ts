@@ -12,6 +12,7 @@ export interface ServiceDraft {
 export const providers = [
   { value: 'openai' as const, label: 'OpenAI', description: '官方模型服务', baseUrl: 'https://api.openai.com/v1' },
   { value: 'deepseek' as const, label: 'DeepSeek', description: '官方模型服务', baseUrl: 'https://api.deepseek.com' },
+  { value: 'aihubmix' as const, label: 'AiHubMix', description: '聚合模型服务', baseUrl: 'https://aihubmix.com/v1' },
   { value: 'custom' as const, label: '自定义', description: 'OpenAI 兼容服务', baseUrl: '' },
 ];
 
@@ -26,16 +27,94 @@ export const chatModels = {
     { value: 'deepseek-flash', label: 'DeepSeek V4.1 Flash' },
     { value: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
   ],
+  aihubmix: [
+    { value: 'gpt-4o-mini', label: 'gpt-4o-mini' },
+    { value: 'gpt-6.1-sol', label: 'gpt-6.1-sol' },
+    { value: 'deepseek-v4.1-flash', label: 'deepseek-v4.1-flash' },
+  ],
   custom: [],
 };
 export const embeddingModels = [
   { value: 'text-embedding-3-large', label: 'text-embedding-3-large' },
   { value: 'text-embedding-3-small', label: 'text-embedding-3-small' },
 ];
+export const aihubmixEmbeddingModels = [
+  { value: 'text-embedding-3-small', label: 'text-embedding-3-small' },
+  { value: 'text-embedding-3-large', label: 'text-embedding-3-large' },
+];
 
 export const modelPresets = {
   chat: chatModels,
-  embedding: { openai: embeddingModels, deepseek: [], custom: [] },
+  embedding: { openai: embeddingModels, deepseek: [], aihubmix: aihubmixEmbeddingModels, custom: [] },
+};
+
+export interface ProviderKeyGuide {
+  provider: ServiceProvider;
+  label: string;
+  steps: { title: string; detail: string }[];
+  consoleLabel: string | null;
+  consoleUrl: string | null;
+  docsTitle: string | null;
+  docsUrl: string | null;
+}
+
+export const providerKeyGuides: Record<ServiceProvider, ProviderKeyGuide> = {
+  openai: {
+    provider: 'openai',
+    label: 'OpenAI',
+    steps: [
+      { title: '登录控制台', detail: '打开 OpenAI API 控制台，确认所属组织与项目。' },
+      { title: '创建 API Key', detail: '进入 API Keys 页面，新建密钥并命名为 KnowTrace。' },
+      { title: '检查项目额度', detail: '确认账单与模型权限已启用所需的聊天或向量模型。' },
+      { title: '回到知迹填写', detail: '复制 Key 粘贴到模型服务后，点击测试验证。' },
+    ],
+    consoleLabel: '打开 OpenAI 控制台',
+    consoleUrl: 'https://platform.openai.com/api-keys',
+    docsTitle: 'API 快速入门 · OpenAI 文档',
+    docsUrl: 'https://platform.openai.com/docs/quickstart',
+  },
+  deepseek: {
+    provider: 'deepseek',
+    label: 'DeepSeek',
+    steps: [
+      { title: '登录开放平台', detail: '打开 DeepSeek 开放平台控制台并登录账户。' },
+      { title: '创建 API Key', detail: '进入 API keys 管理，创建密钥并妥善保存。' },
+      { title: '确认余额可用', detail: '确认账户余额充足，避免归档与测试请求被拒绝。' },
+      { title: '回到知迹填写', detail: '复制 Key 粘贴到模型服务后，点击测试验证。' },
+    ],
+    consoleLabel: '打开 DeepSeek 控制台',
+    consoleUrl: 'https://platform.deepseek.com/api_keys',
+    docsTitle: '接口文档 · DeepSeek 开放平台',
+    docsUrl: 'https://api-docs.deepseek.com/',
+  },
+  aihubmix: {
+    provider: 'aihubmix',
+    label: 'AiHubMix',
+    steps: [
+      { title: '登录控制台', detail: '打开 AiHubMix 控制台，选择当前账户。' },
+      { title: '创建 API Key', detail: '进入 API 密钥管理，创建并命名为 KnowTrace。' },
+      { title: '选择使用范围', detail: '按需设置模型范围、额度上限与有效期。' },
+      { title: '回到知迹填写', detail: '复制 Key 粘贴到模型服务后，点击测试验证。' },
+    ],
+    consoleLabel: '打开 AiHubMix 控制台',
+    consoleUrl: 'https://aihubmix.com/developers',
+    docsTitle: 'API Key 管理 · AiHubMix 文档',
+    docsUrl: 'https://docs.aihubmix.com/cn/console/api-keys',
+  },
+  custom: {
+    provider: 'custom',
+    label: '自定义服务',
+    steps: [
+      { title: '打开服务控制台', detail: '登录你使用的 OpenAI 兼容模型网关或本地服务管理界面。' },
+      { title: '确认服务地址', detail: '复制包含 /v1 的完整基础地址并填入服务地址输入框。' },
+      { title: '生成访问密钥', detail: '在网关中创建 API Key；本地免鉴权服务可留空或按服务要求填写。' },
+      { title: '刷新并测试模型', detail: '回到知迹点击“刷新模型”或手填模型 ID，随后点击测试验证。' },
+    ],
+    consoleLabel: null,
+    consoleUrl: null,
+    docsTitle: null,
+    docsUrl: null,
+  },
 };
 
 export function normalizedEndpoint(value: string): string {

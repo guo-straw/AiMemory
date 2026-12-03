@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { displayPath } from './paths';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { Activity, ArrowLeft, ArrowRight, Bell, BookOpen, Check, ChevronRight, CircleAlert, Clock3, Database, FileText, FolderOpen, GitBranch, History, Link2, ListTree, Orbit, PanelLeft, Plus, RefreshCw, Search, Settings2, SquarePen, Trash2, X } from 'lucide-vue-next';
-import { archiveRetry, archiveStatus, changeMemoryFile, chooseAttachment, chooseWorkspace, memoryGraph, memoryChangeState, memoryRead, memorySave, memoryAdoptSuggestion, memorySearch, openAttachment, openMemoryFile, repositoryAdd, repositoryDelete, repositoryRename, settingsGet, settingsSave, workspaceMigrate, workspaceOpen, workspaceRefresh } from './api';
-import type { AppSettings, ArchiveStatus, FileChange, MemoryGraph, MemoryInput, MemoryPriority, MemoryRecord, MemoryStateChange, MemorySummary, Repository, SettingsInput, Workspace } from './types';
+import { archiveRetry, archiveStatus, changeMemoryFile, chooseAttachment, chooseWorkspace, memoryGraph, memoryChangeState, memoryRead, memorySave, memoryAdoptSuggestion, memorySearch, openAttachment, openMemoryFile, previewReconciliation, repositoryAdd, repositoryDelete, repositoryUpdate, settingsGet, settingsSave, topicDraftList, topicList, topicSave, topicTaskList, workspaceMigrate, workspaceOpen, workspaceRefresh } from './api';
+import type { AppSettings, ArchiveStatus, FileChange, MemoryGraph, MemoryInput, MemoryPriority, MemoryRecord, MemoryStateChange, MemorySummary, Repository, SettingsInput, Topic, TopicInput, TopicTask, Workspace } from './types';
 import { PRIORITY_LABELS } from './types';
 import MarkdownView from './components/MarkdownView.vue';
 import MemoryEditor from './components/MemoryEditor.vue';
@@ -15,6 +16,8 @@ import SettingsPanel from './components/SettingsPanel.vue';
 import ArchiveUsagePage from './components/ArchiveUsagePage.vue';
 import ArchiveSidebarStatus from './components/ArchiveSidebarStatus.vue';
 import ReconciliationPage from './components/ReconciliationPage.vue';
+import TopicWorkbench from './components/TopicWorkbench.vue';
+import ProjectContextPanel from './components/ProjectContextPanel.vue';
 import FileManagement from './components/FileManagement.vue';
 import AppSelect from './components/AppSelect.vue';
 import MemoryAccessPage from './components/MemoryAccessPage.vue';
@@ -31,6 +34,13 @@ import brandMark from '../src-tauri/icons/128x128.png';
 
 const workspace = ref<Workspace | null>(null);
 const view = ref<'workbench' | 'graph' | 'editor' | 'settings' | 'archive' | 'access' | 'files' | 'reconcile'>('workbench');
+const workbenchMode = ref<'items' | 'topics' | 'context'>('items');
+const topics = ref<Topic[]>([]);
+const topicTasks = ref<TopicTask[]>([]);
+const topicsLoading = ref(false);
+const topicsLoadError = ref('');
+const reconcilePendingCount = ref(0);
+const topicDraftCount = ref(0);
 const fileFocus = ref<{ id: string; version: string | null } | null>(null);
 const changingAttachment = ref(false);
 const theme = shallowRef<ThemeConfig>({ ...DEFAULT_THEME });
@@ -117,8 +127,9 @@ const repositoryRemote = ref('');
 const repositoryError = ref('');
 const addingRepository = ref(false);
 const repositoryMenu = ref<{ repository: Repository; x: number; y: number } | null>(null);
-const repositoryAction = ref<{ kind: 'rename' | 'delete'; repository: Repository } | null>(null);
+const repositoryAction = ref<{ kind: 'edit' | 'delete'; repository: Repository } | null>(null);
 const actionName = ref('');
+const actionRemote = ref('');
 const actionError = ref('');
 const savingRepository = ref(false);
 const repositoryMenuElement = ref<HTMLElement>();
@@ -142,11 +153,19 @@ const activeRepository = computed(() => repositories.value.find(repo => repo.id 
 const currentRepository = computed(() => repositories.value.find(repo => repo.id === selectedMemory.value?.repositoryId));
 const selectedPriority = computed(() => selectedMemory.value ? memoryPriority(selectedMemory.value) : 'normal');
 const totalMemories = computed(() => repositories.value.reduce((sum, repo) => sum + repo.memoryCount, 0));
+const isFolderMode = computed(() => appSettings.value?.repositoryMode === 'folder');
+const totalOrganizeCount = computed(() =>
+  reconcilePendingCount.value + topicDraftCount.value
+  + topicTasks.value.filter(t => t.status !== 'applied').length
+  + topics.value.filter(t => t.stale && !topicTasks.value.some(task => task.status !== 'applied' && task.topicId === t.id)).length,
+);
 const relatedMemories = computed(() => selectedMemory.value?.relatedIds.map(id => ({ id, memory: allMemories.value.find(memory => memory.id === id) })) ?? []);
 const pageTitle = computed(() => {
   const page = view.value;
   if (page === 'editor') return editingMemory.value ? '编辑记忆' : '新增记忆';
-  return { workbench: '记忆工作台', graph: '记忆星图', settings: '设置与接入', archive: '归档与用量', access: '记忆访问', files: '文件管理', reconcile: '整理旧记忆' }[page];
+  if (page === 'workbench' && workbenchMode.value === 'topics') return '记忆工作台 / 主题';
+  if (page === 'workbench' && workbenchMode.value === 'context') return '记忆工作台 / 项目上下文';
+  return { workbench: '记忆工作台', graph: '记忆星图', settings: '设置与接入', archive: '归档与用量', access: '记忆访问', files: '文件管理', reconcile: '记忆整理' }[page];
 });
 const canUseNative = isTauri();
 
@@ -489,6 +508,7 @@ async function adoptSuggestion(sourceId: string) {
   try {
     const saved = await memoryAdoptSuggestion(current.id, sourceId, current.revision);
     allMemories.value = await memorySearch(null, '');
+    await refreshTopicsAndOrganize();
     await invalidateGraph();
     await searchMemories();
     selectedMemory.value = saved;
@@ -534,6 +554,7 @@ async function loadWorkspace(path?: string, migrate = false) {
       await readMemory(selectedMemory.value.id, false);
     }
     await searchMemories();
+    void refreshTopicsAndOrganize();
     if (path) {
       await loadAppSettings();
       await readArchiveStatus();
@@ -553,6 +574,7 @@ async function refreshWorkspace() {
   try {
     workspace.value = await workspaceRefresh();
     allMemories.value = await memorySearch(null, '');
+    void refreshTopicsAndOrganize();
     await invalidateGraph();
     if (activeRepositoryId.value && !repositories.value.some(repo => repo.id === activeRepositoryId.value)) activeRepositoryId.value = null;
     const currentId = selectedMemory.value?.id;
@@ -580,14 +602,60 @@ async function loadAppSettings() {
   }
 }
 
-async function saveAppSettings(input: SettingsInput, settingsTab: 'models' | 'archive') {
-  const target = settingsTab === 'archive' ? 'archive-settings' : 'models';
+async function refreshTopicsAndOrganize() {
+  if (!workspace.value) {
+    topics.value = [];
+    topicTasks.value = [];
+    reconcilePendingCount.value = 0;
+    topicDraftCount.value = 0;
+    return;
+  }
+  topicsLoading.value = true;
+  topicsLoadError.value = '';
+  try {
+    const [topicRows, taskRows, candidates, drafts] = await Promise.all([
+      topicList(activeRepositoryId.value),
+      topicTaskList(activeRepositoryId.value),
+      previewReconciliation(activeRepositoryId.value),
+      topicDraftList(activeRepositoryId.value),
+    ]);
+    topics.value = topicRows;
+    topicTasks.value = taskRows;
+    reconcilePendingCount.value = candidates.length;
+    topicDraftCount.value = drafts.filter(draft => draft.status === 'review').length;
+  } catch (cause) {
+    topicsLoadError.value = String(cause);
+  } finally {
+    topicsLoading.value = false;
+  }
+}
+
+async function createTopic(input: TopicInput) {
+  try {
+    await topicSave(input);
+    await refreshTopicsAndOrganize();
+    notify('主题已创建');
+  } catch (cause) {
+    reportError(cause);
+  }
+}
+
+async function handleTopicTaskPrepared(task: TopicTask) {
+  topicTasks.value = [task, ...topicTasks.value.filter(item => item.id !== task.id)];
+  await refreshTopicsAndOrganize();
+}
+
+async function saveAppSettings(input: SettingsInput, settingsTab: 'models' | 'archive' | 'library') {
+  const target = settingsTab === 'archive' ? 'archive-settings' : settingsTab === 'library' ? 'library' : 'models';
   savingSettings.value = true;
   try {
     appSettings.value = await settingsSave(input);
     resolveNotification(target);
+    if (settingsTab === 'library' && workspace.value) {
+      workspace.value = await workspaceRefresh();
+    }
     await updateArchive();
-    notify('模型服务和归档设置已保存');
+    notify('模型服务和接入设置已保存');
   } catch (cause) {
     reportError(cause, target);
   } finally {
@@ -623,7 +691,10 @@ async function updateArchive() {
       }
       lastMemoryWrites = next.memoryWrites;
       allMemories.value = await memorySearch(null, '');
-      if (writtenChanged) await invalidateGraph();
+      if (writtenChanged) {
+        await invalidateGraph();
+        void refreshTopicsAndOrganize();
+      }
       if (view.value === 'workbench' && !searching.value) await searchMemories();
       else workbenchNeedsRefresh = true;
       if (selectedMemory.value) await readMemory(selectedMemory.value.id, false);
@@ -696,6 +767,7 @@ async function saveMemory(input: MemoryInput) {
     view.value = 'workbench';
     narrowReader.value = true;
     await searchMemories();
+    void refreshTopicsAndOrganize();
     notify('记忆已保存到 Markdown');
   } catch (cause) {
     reportError(cause);
@@ -780,13 +852,14 @@ function focusModal(element: Element) {
   element.querySelector<HTMLElement>('[data-initial-focus]')?.focus({ preventScroll: true });
 }
 
-function startRepositoryAction(kind: 'rename' | 'delete') {
+function startRepositoryAction(kind: 'edit' | 'delete') {
   const repository = repositoryMenu.value?.repository;
   closeRepositoryMenu();
   if (!repository) return;
   navigate(() => {
     repositoryAction.value = { kind, repository };
     actionName.value = repository.name;
+    actionRemote.value = repository.remote;
     actionError.value = '';
     void nextTick(() => { repositoryActionInput.value?.focus(); repositoryActionInput.value?.select(); });
   });
@@ -798,9 +871,13 @@ async function saveRepositoryAction() {
   savingRepository.value = true;
   actionError.value = '';
   try {
-    workspace.value = action.kind === 'rename'
-      ? await repositoryRename(action.repository.id, actionName.value)
-      : await repositoryDelete(action.repository.id);
+    if (action.kind === 'edit') {
+      const repository = await repositoryUpdate(action.repository.id, { name: actionName.value, remote: actionRemote.value });
+      workspace.value = await workspaceRefresh();
+      if (activeRepositoryId.value === action.repository.id) activeRepositoryId.value = repository.id;
+    } else {
+      workspace.value = await repositoryDelete(action.repository.id);
+    }
     if (action.kind === 'delete') {
       if (activeRepositoryId.value === action.repository.id) activeRepositoryId.value = null;
       if (selectedMemory.value?.repositoryId === action.repository.id) {
@@ -814,11 +891,12 @@ async function saveRepositoryAction() {
       if (graphFocusId.value && allMemories.value.some(m => m.id === graphFocusId.value && m.repositoryId === action.repository.id)) graphFocusId.value = null;
     }
     allMemories.value = await memorySearch(null, '');
+    await refreshTopicsAndOrganize();
     await invalidateGraph();
     await searchMemories();
     if (selectedMemory.value) await readMemory(selectedMemory.value.id, false);
     repositoryAction.value = null;
-    notify(action.kind === 'rename' ? '仓库已重命名' : '仓库已删除，记忆已移入本地回收目录');
+    notify(action.kind === 'edit' ? '仓库已更新' : '仓库已删除，记忆已移入本地回收目录');
   } catch (cause) {
     actionError.value = String(cause);
   } finally {
@@ -921,6 +999,11 @@ watch(() => selectedMemory.value?.id, () => { readerTitleScrolled.value = false;
 watch(view, () => { operationError.value = ''; }, { flush: 'sync' });
 watch(notificationItems, recordVisibleNotifications, { flush: 'post' });
 
+watch(activeRepositoryId, () => {
+  if (!workspace.value || loading.value) return;
+  void refreshTopicsAndOrganize();
+});
+
 watch([activeRepositoryId, keyword], () => {
   clearTimeout(searchTimer);
   if (resultScroll.value) resultScroll.value.scrollTop = 0;
@@ -1014,13 +1097,13 @@ onBeforeUnmount(() => {
           <Settings2 :size="18" /><span>设置与接入</span></button>
       </nav>
       <div class="sidebar-divider" />
-      <div class="sidebar-section-label repository-label"><span>Git 仓库</span><button class="icon-button" title="接入仓库" aria-label="接入仓库" :disabled="!workspace" @click="navigate(() => { repositoryDialog = true; })">
+      <div class="sidebar-section-label repository-label"><span>{{ isFolderMode ? '项目文件夹' : 'Git 仓库' }}</span><button class="icon-button" title="接入仓库" aria-label="接入仓库" :disabled="!workspace" @click="navigate(() => { repositoryDialog = true; })">
           <Plus :size="16" />
         </button>
       </div>
-      <nav class="repository-nav" aria-label="Git 仓库">
-        <button aria-label="所有仓库" :title="sidebarExpanded ? undefined : '所有仓库'" :class="{ active: activeRepositoryId === null }" @click="showWorkbench(null)">
-          <Database :size="14" /><span class="repo-name">所有仓库</span><span>{{ totalMemories }}</span>
+      <nav class="repository-nav" :aria-label="isFolderMode ? '项目文件夹' : 'Git 仓库'">
+        <button :aria-label="isFolderMode ? '所有项目' : '所有仓库'" :title="sidebarExpanded ? undefined : (isFolderMode ? '所有项目' : '所有仓库')" :class="{ active: activeRepositoryId === null }" @click="showWorkbench(null)">
+          <Database :size="14" /><span class="repo-name">{{ isFolderMode ? '所有项目' : '所有仓库' }}</span><span>{{ totalMemories }}</span>
         </button>
         <button v-for="(repo, index) in repositories" :key="repo.id" :class="{ active: activeRepositoryId === repo.id }" :title="sidebarExpanded ? repo.remote : repo.name" :aria-label="repo.name" :data-repository-id="repo.id" aria-haspopup="menu" @click="showWorkbench(repo.id)" @contextmenu.prevent="openRepositoryMenu($event, repo)" @keydown.shift.f10.prevent="openRepositoryMenu($event, repo)">
           <i class="repo-dot" :style="{ background: index < 3 ? `var(--repo-${['a', 'b', 'c'][index]}, ${REPOSITORY_COLORS[index]})` : REPOSITORY_COLORS[index % REPOSITORY_COLORS.length] }" />
@@ -1069,8 +1152,9 @@ onBeforeUnmount(() => {
         <span class="notification-live" role="alert">{{ lastError }}</span>
         <span class="notification-live" role="status">{{ lastSuccess }}</span>
         <div class="topbar-actions">
-          <button v-if="workspace && view === 'workbench'" type="button" class="text-button reconcile-entry" @click="navigate(() => { view = 'reconcile'; })">
-            <ListTree :size="15" aria-hidden="true" />整理旧记忆
+          <button v-if="workspace" type="button" class="text-button reconcile-entry" :class="{ active: view === 'reconcile' }" data-testid="reconcile-entry" @click="navigate(() => { view = 'reconcile'; })">
+            <ListTree :size="15" aria-hidden="true" /><span>记忆整理</span>
+            <b v-if="totalOrganizeCount" class="reconcile-badge">{{ totalOrganizeCount }}</b>
           </button>
           <span class="storage-label"><Database :size="15" aria-hidden="true" /><span>本机存储</span></span>
         </div>
@@ -1090,6 +1174,34 @@ onBeforeUnmount(() => {
         <button v-if="!loading" class="button primary" @click="openDirectory">
           <FolderOpen :size="17" />选择记忆库目录</button>
       </section>
+      <div v-else-if="view === 'workbench' && workbenchMode !== 'items'" class="workbench-subview">
+        <nav class="workbench-mode-bar glass-surface" aria-label="工作台视图">
+          <button type="button" :class="{ active: false }" data-testid="workbench-tab-items" @click="workbenchMode = 'items'">事项</button>
+          <button type="button" :class="{ active: workbenchMode === 'topics' }" data-testid="workbench-tab-topics" @click="workbenchMode = 'topics'">主题</button>
+          <button type="button" :class="{ active: workbenchMode === 'context' }" data-testid="workbench-tab-context" @click="workbenchMode = 'context'">项目上下文</button>
+        </nav>
+        <TopicWorkbench
+          v-if="workbenchMode === 'topics'"
+          :repository-id="activeRepositoryId"
+          :repositories="repositories"
+          :memories="allMemories"
+          :topics="topics"
+          :tasks="topicTasks"
+          :loading="topicsLoading"
+          :load-error="topicsLoadError"
+          @create-topic="createTopic"
+          @task-prepared="handleTopicTaskPrepared"
+          @open-memory="id => { workbenchMode = 'items'; selectMemory(id); }"
+          @open-reconcile="navigate(() => { view = 'reconcile'; })"
+        />
+        <ProjectContextPanel
+          v-else
+          :repository-id="activeRepositoryId"
+          :repositories="repositories"
+          :topics="topics"
+          @open-topic="() => { workbenchMode = 'topics'; }"
+        />
+      </div>
       <div v-else-if="view === 'workbench'" class="workbench" :class="{ 'reader-visible': narrowReader }">
         <section class="memory-list glass-surface" aria-label="仓库记忆">
           <div class="list-head">
@@ -1101,7 +1213,7 @@ onBeforeUnmount(() => {
             </div>
             <p class="repository-subtitle">
               <GitBranch :size="15" />
-              <span>{{ activeRepository?.name ?? '所有仓库' }}</span>
+              <span>{{ activeRepository?.name ?? (isFolderMode ? '所有项目' : '所有仓库') }}</span>
             </p>
             <div class="search-field" :class="{ 'is-searching': searching }">
               <Search :size="19" />
@@ -1111,6 +1223,11 @@ onBeforeUnmount(() => {
               </button>
               <kbd v-else>⌘ K</kbd>
             </div>
+            <nav class="workbench-list-tabs" aria-label="工作台视图">
+              <button type="button" class="active" data-testid="workbench-tab-items" @click="workbenchMode = 'items'">事项</button>
+              <button type="button" data-testid="workbench-tab-topics" @click="workbenchMode = 'topics'">主题</button>
+              <button type="button" data-testid="workbench-tab-context" @click="workbenchMode = 'context'">项目上下文</button>
+            </nav>
             <div class="list-result-label">
               <span>{{ keyword ? '搜索结果' : '全部记忆' }}<b>{{ results.length }}</b>
               </span>
@@ -1258,8 +1375,8 @@ onBeforeUnmount(() => {
                   <ArrowRight :size="16" />
                 </button>
               </section>
-              <div class="file-location" :title="selectedMemory.path">
-                <FileText :size="13" />{{ selectedMemory.path }}</div>
+              <div class="file-location" :title="displayPath(selectedMemory.path)">
+                <FileText :size="13" />{{ displayPath(selectedMemory.path) }}</div>
             </article>
           </div>
           <div v-else class="reader-empty">
@@ -1273,11 +1390,11 @@ onBeforeUnmount(() => {
         </section>
       </div>
       <MemoryEditor v-else-if="view === 'editor'" :key="editorKey" ref="editor" :memory="editingMemory" :repositories="repositories" :active-repository-id="activeRepositoryId" :all-memories="allMemories" :saving="saving" :save-error="operationError" @save="saveMemory" @cancel="showWorkbench()" />
-      <ReconciliationPage v-else-if="view === 'reconcile'" :repository-id="activeRepositoryId" @back="showWorkbench()" @applied="async count => { await filesChanged(); notify(`已整理 ${count} 条记忆`); }" />
+      <ReconciliationPage v-else-if="view === 'reconcile'" :repository-id="activeRepositoryId" @back="showWorkbench()" @open-memory="id => { view = 'workbench'; workbenchMode = 'items'; selectMemory(id); }" @topic-applied="async () => { await refreshTopicsAndOrganize(); notify('主题更新已采用'); }" @applied="async count => { await filesChanged(); await refreshTopicsAndOrganize(); notify(`已整理 ${count} 条记忆`); }" />
       <FileManagement v-else-if="view === 'files'" :key="fileFocus?.id ?? 'files'" :repositories="repositories" :memories="allMemories" :initial-file="fileFocus?.id ?? null" :initial-version="fileFocus?.version ?? null" @changed="filesChanged" @open-memory="id => { view = 'workbench'; graphReaderActive = false; void readMemory(id); }" />
       <MemoryAccessPage v-else-if="view === 'access'" :codex-directory="appSettings?.codexDirectory" />
       <ArchiveUsagePage v-else-if="view === 'archive'" v-model="archiveTab" :status="archive" :archive-sources="appSettings?.archiveSources" :memories="allMemories" :read-error="archiveReadError" :retrying="retryingArchive" @retry="retryArchive" @open-memory="id => navigate(() => { view = 'workbench'; selectMemory(id); })" @settings="navigate(() => { view = 'settings'; })" />
-      <SettingsPanel v-else-if="view === 'settings' && workspace" ref="settingsPanel" :settings="appSettings" :workspace="workspace" :saving="savingSettings" :loading="loading" :load-error="settingsLoadError" :refresh-error="operationError" :transferring="transferPanel?.busy" @save="saveAppSettings" @choose-workspace="selectDirectory" @open-workspace="openDirectory" @refresh="refreshWorkspace" @add-repository="navigate(() => { repositoryDialog = true; })" @repository-menu="openRepositoryMenu">
+      <SettingsPanel v-else-if="view === 'settings' && workspace" ref="settingsPanel" :settings="appSettings" :workspace="workspace" :archive="archive" :saving="savingSettings" :loading="loading" :load-error="settingsLoadError" :refresh-error="operationError" :transferring="transferPanel?.busy" @save="saveAppSettings" @choose-workspace="selectDirectory" @open-workspace="openDirectory" @refresh="refreshWorkspace" @add-repository="navigate(() => { repositoryDialog = true; })" @repository-menu="openRepositoryMenu" @open-archive="openArchiveDestination('archive')">
         <template #theme="{ back }">
           <p v-if="themeLoadError" class="inline-error" role="alert">{{ themeLoadError }}</p>
           <ThemePanel embedded :theme="theme" :saving="savingTheme" @change="changeTheme" @back="back" />
@@ -1297,18 +1414,21 @@ onBeforeUnmount(() => {
     <MemoryUpdateLog v-if="updateLogOpen && selectedMemory" :memory="selectedMemory" @close="updateLogOpen = false" />
     <Transition name="popover">
       <div v-if="repositoryMenu" ref="repositoryMenuElement" class="repository-menu glass-raised" role="menu" aria-label="仓库操作" :style="{ left: `${repositoryMenu.x}px`, top: `${repositoryMenu.y}px` }" @pointerdown.stop @contextmenu.prevent @keydown.down.prevent="moveRepositoryMenuFocus" @keydown.up.prevent="moveRepositoryMenuFocus">
-        <button role="menuitem" @click="startRepositoryAction('rename')"><SquarePen :size="15" />重命名</button>
+        <button role="menuitem" @click="startRepositoryAction('edit')"><SquarePen :size="15" />编辑</button>
         <button role="menuitem" class="danger-text" @click="startRepositoryAction('delete')"><Trash2 :size="15" />删除仓库</button>
       </div>
     </Transition>
     <Transition name="overlay" @enter="focusModal">
       <div v-if="repositoryAction" class="modal-backdrop">
         <form class="modal glass-raised" :role="repositoryAction.kind === 'delete' ? 'alertdialog' : 'dialog'" aria-modal="true" aria-labelledby="repository-action-title" @submit.prevent="saveRepositoryAction">
-          <div class="modal-heading"><h2 id="repository-action-title">{{ repositoryAction.kind === 'rename' ? '重命名仓库' : '删除仓库' }}</h2><button type="button" class="icon-button" aria-label="关闭仓库操作" :disabled="savingRepository" @click="repositoryAction = null"><X :size="18" /></button></div>
-          <label v-if="repositoryAction.kind === 'rename'" class="field">仓库名称<input ref="repositoryActionInput" v-model="actionName" required :disabled="savingRepository" data-initial-focus /></label>
+          <div class="modal-heading"><h2 id="repository-action-title">{{ repositoryAction.kind === 'edit' ? '编辑仓库' : '删除仓库' }}</h2><button type="button" class="icon-button" aria-label="关闭仓库操作" :disabled="savingRepository" @click="repositoryAction = null"><X :size="18" /></button></div>
+          <template v-if="repositoryAction.kind === 'edit'">
+            <label class="field">仓库名称<input ref="repositoryActionInput" v-model="actionName" required :disabled="savingRepository" data-initial-focus data-testid="repository-edit-name" /></label>
+            <label class="field">Git 远程地址<input v-model="actionRemote" :required="!!repositoryAction.repository.remote" :disabled="savingRepository" placeholder="https://github.com/team/project.git" data-testid="repository-edit-remote" /></label>
+          </template>
           <template v-else><p>删除「{{ repositoryAction.repository.name }}」及其 {{ repositoryAction.repository.memoryCount }} 条记忆？相关记忆的关联也会移除。</p><p>记忆文件将移入本地记忆库的 .aimemory/trash 目录。原始 Git 项目不受影响；后续新归档仍可重新接入此仓库。</p></template>
           <p v-if="actionError" class="inline-error" role="alert">{{ actionError }}</p>
-          <footer><button type="button" class="button" :disabled="savingRepository" :data-initial-focus="repositoryAction.kind === 'delete' ? '' : undefined" @click="repositoryAction = null">取消</button><button class="button" :class="repositoryAction.kind === 'delete' ? 'danger-button' : 'primary'" :disabled="savingRepository">{{ savingRepository ? '正在处理…' : repositoryAction.kind === 'rename' ? '保存名称' : '删除仓库' }}</button></footer>
+          <footer><button type="button" class="button" :disabled="savingRepository" :data-initial-focus="repositoryAction.kind === 'delete' ? '' : undefined" @click="repositoryAction = null">取消</button><button class="button" :class="repositoryAction.kind === 'delete' ? 'danger-button' : 'primary'" :disabled="savingRepository">{{ savingRepository ? '正在处理…' : repositoryAction.kind === 'edit' ? '保存修改' : '删除仓库' }}</button></footer>
         </form>
       </div>
     </Transition>

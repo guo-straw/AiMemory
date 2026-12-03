@@ -83,7 +83,9 @@ async fn archive_acceptance(
             repository_name: "archive".into(),
             user_text: (*user).into(),
             assistant_text: (*assistant).into(),
-            session_path: root.join("turns.jsonl").display().to_string(),
+            submission_receipt: None,
+        claim_receipts: Vec::new(),
+        session_path: root.join("turns.jsonl").display().to_string(),
             code_repositories: Vec::new(),
             produced_files: Default::default(),
         };
@@ -305,6 +307,7 @@ async fn independent_holdout_and_real_archive_actions() {
             },
             codex_directory: run.join("codex").display().to_string(),
             harness_directory: run.join("harness").display().to_string(),
+            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
             archive_sources: vec!["codex".into()],
             archive_enabled: false,
             run_in_background: false,

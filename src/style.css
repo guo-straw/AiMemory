@@ -553,3 +553,72 @@ kbd { font: 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; colo
 .memory-attachments h2 .text-button { margin-inline-start: auto; }
 .attachment-row { flex-wrap: wrap; overflow-wrap: anywhere; }
 .attachment-row small { color: var(--muted); }
+
+.reconcile-entry {
+  padding: 6px 12px;
+  border: 1px solid var(--glass-edge);
+  background: var(--glass-chip);
+  border-radius: 10px;
+  color: var(--accent-text);
+  font-weight: 550;
+}
+.reconcile-entry.active {
+  background: var(--soft);
+  border-color: var(--accent-line);
+}
+.reconcile-badge {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+.workbench-list-tabs {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-top: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.workbench-list-tabs button, .workbench-mode-bar button {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 6px 0 11px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.workbench-list-tabs button.active, .workbench-mode-bar button.active {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.workbench-list-tabs button.active::after, .workbench-mode-bar button.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.workbench-subview {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.workbench-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 8px 20px 0;
+  border-radius: var(--radius-panel);
+  flex-shrink: 0;
+}

@@ -222,12 +222,16 @@ fn current_git_repository_is_resolved_without_broadening_to_another_repository()
         .success());
     let repositories = vec![
         Repository {
+            basis: "git".into(),
+            root: None,
             id: "frontend-id".into(),
             name: "frontend-web".into(),
             remote: "https://github.com/aimemory-test/frontend-web".into(),
             memory_count: 5,
         },
         Repository {
+            basis: "git".into(),
+            root: None,
             id: "backend-id".into(),
             name: "task-api".into(),
             remote: "https://github.com/aimemory-test/task-api".into(),
@@ -263,4 +267,167 @@ fn current_git_repository_is_resolved_without_broadening_to_another_repository()
     assert!(resolve_repository(&repositories, None, &empty)
         .unwrap_err()
         .contains("没有 Git origin"));
+}
+
+#[test]
+fn explicit_registered_folder_paths_survive_mode_change_and_use_nearest_root() {
+    let dir = fixture();
+    let root = dir.path().join("project");
+    let child = root.join("nested");
+    let inside = child.join("src");
+    let similar = dir.path().join("project-other");
+    fs::create_dir_all(&inside).unwrap();
+    fs::create_dir_all(&similar).unwrap();
+    let repo = |id: &str, name: &str, root: &Path| Repository {
+        id: id.into(),
+        name: name.into(),
+        remote: String::new(),
+        basis: "folder".into(),
+        root: Some(root.canonicalize().unwrap().display().to_string()),
+        memory_count: 0,
+    };
+    let repositories = vec![
+        repo("folder-outer", "outer", &root),
+        repo("folder-inner", "inner", &child),
+    ];
+    assert_eq!(
+        resolve_repository(&repositories, Some(&root.display().to_string()), dir.path())
+            .unwrap()
+            .id,
+        "folder-outer"
+    );
+    assert_eq!(
+        resolve_repository(
+            &repositories,
+            Some(&inside.display().to_string()),
+            dir.path()
+        )
+        .unwrap()
+        .id,
+        "folder-inner"
+    );
+    assert_eq!(
+        resolve_repository(&repositories, Some("folder-outer"), dir.path())
+            .unwrap()
+            .id,
+        "folder-outer"
+    );
+    assert!(resolve_repository(
+        &repositories,
+        Some(&similar.display().to_string()),
+        dir.path()
+    )
+    .is_err());
+    let dot_path = child.join("..").join("nested").join("src");
+    assert_eq!(
+        resolve_repository(
+            &repositories,
+            Some(&dot_path.display().to_string()),
+            dir.path()
+        )
+        .unwrap()
+        .id,
+        "folder-inner"
+    );
+    let url = "https://github.com/example/repo";
+    let mut misleading = repo("folder-url", url, &root);
+    misleading.remote = url.into();
+    let git = Repository {
+        id: "git-id".into(),
+        name: "git".into(),
+        remote: url.into(),
+        basis: "git".into(),
+        root: None,
+        memory_count: 0,
+    };
+    assert_eq!(
+        resolve_repository(&[misleading.clone(), git], Some(url), dir.path())
+            .unwrap()
+            .id,
+        "git-id"
+    );
+    assert!(resolve_repository(&[misleading], Some(url), dir.path()).is_err());
+}
+
+#[tokio::test]
+async fn search_explicit_folder_path_reads_history_after_mode_switch_and_root_removal() {
+    let dir = fixture();
+    let project = dir.path().join("folder-project");
+    let nested = project.join("src");
+    let data = dir.path().join("data");
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let mut vault = Vault::open(&root).unwrap();
+    let repository = vault
+        .ensure_folder_repository("folder-history", &project.display().to_string())
+        .unwrap();
+    let saved = vault
+        .save(MemoryInput {
+            id: None,
+            repository_id: repository.id.clone(),
+            title: "历史目录检索".into(),
+            kind: "测试".into(),
+            tags: vec![],
+            markdown: "## 结论\n历史目录记忆。".into(),
+            related_ids: vec![],
+            revision: None,
+            source: None,
+        })
+        .unwrap();
+    drop(vault);
+    crate::pipeline::Pipeline::open(&root).unwrap();
+    fs::write(
+        data.join("workspace.json"),
+        serde_json::to_vec(&json!({"root":root})).unwrap(),
+    )
+    .unwrap();
+    let server = MemoryServer::new(Options {
+        data_dir: data.clone(),
+        cwd: dir.path().to_path_buf(),
+    });
+    for mode in ["git", "folder"] {
+        let service = json!({"provider":"openai", "baseUrl":"https://api.openai.com/v1", "model":"unused", "hasApiKey":false});
+        let config = json!({"chat":service,"embedding":service,"codexDirectory":dir.path().join("codex"),"repositoryMode":mode,"repositoryRoots":[]});
+        fs::write(
+            data.join("services.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let args: SearchArguments = serde_json::from_value(
+            json!({"query":"历史目录检索","mode":"keyword","repository":nested}),
+        )
+        .unwrap();
+        let result = server.search(args).await.unwrap();
+        assert_eq!(result["results"][0]["id"], saved.summary.id);
+    }
+}
+
+#[test]
+fn server_guidance_describes_submission_receipts_and_compact_topic_protocol() {
+    let root = fixture();
+    let server = MemoryServer::new(Options {
+        data_dir: root.path().to_path_buf(),
+        cwd: root.path().to_path_buf(),
+    });
+    let info = server.get_info();
+    let instructions = info.instructions.unwrap();
+    for term in [
+        "submit_memory",
+        "receipt",
+        "validation",
+        "compactContext",
+        "maxChars",
+        "claim",
+        "submit",
+    ] {
+        assert!(instructions.contains(term), "missing {term}");
+    }
+    let search = tools()
+        .into_iter()
+        .find(|tool| tool.name == "search_memories")
+        .unwrap();
+    let description = search.description.unwrap();
+    assert!(description.contains("registered folder path"));
+    assert!(description.contains("compactContext"));
 }

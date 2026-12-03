@@ -1,3 +1,5 @@
+mod topics;
+pub use topics::*;
 use self::files::AttachmentLink;
 pub use self::files::{Attachment, FileChange, FileView};
 use crate::memory_markdown::{self, conclusion, excerpt, EvidenceSource, Suggestion};
@@ -19,9 +21,15 @@ pub struct Repository {
     pub id: String,
     pub name: String,
     pub remote: String,
+    #[serde(default = "git_basis")]
+    pub basis: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
     #[serde(default)]
     pub memory_count: usize,
 }
+
+fn git_basis() -> String { "git".into() }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,6 +303,7 @@ impl Vault {
             }
             upgrade.commit().map_err(|e| e.to_string())?;
         }
+        topics::initialize(&db, &root)?;
         let mut vault = Self {
             root,
             db,
@@ -339,6 +348,7 @@ impl Vault {
             id: repository_id(&remote),
             name: name.into(),
             remote,
+            basis: git_basis(), root: None,
             memory_count: 0,
         };
         fs::create_dir_all(self.root.join(&repository.id)).map_err(|e| e.to_string())?;
@@ -348,27 +358,96 @@ impl Vault {
         Ok(repository)
     }
 
-    pub fn rename_repository(&mut self, id: &str, name: &str) -> Result<(), String> {
-        let name = repository_name(name)?;
-        let repository = self.repositories.get(id).ok_or("未找到这个仓库")?;
-        if repository.name == name {
-            return Ok(());
+    pub fn ensure_folder_repository(&mut self, id: &str, root: &str) -> Result<Repository, String> {
+        let path = Path::new(root).canonicalize().map_err(|e| format!("项目目录 {root} 无法访问：{e}"))?;
+        if !path.is_dir() { return Err("项目根目录不是文件夹".into()); }
+        let root = path.display().to_string();
+        if let Some(other) = self.repositories.values().find(|r| r.id != id && r.basis == "folder" && r.root.as_deref() == Some(&root)) {
+            return Err(format!("该目录已属于仓库「{}」", other.name));
         }
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        let repository = match self.repositories.get(id) {
+            Some(existing) if existing.basis != "folder" => return Err("仓库身份与文件夹身份冲突".into()),
+            Some(existing) => Repository { root: Some(root), ..existing.clone() },
+            None => Repository { id: id.into(), name, remote: String::new(), basis: "folder".into(), root: Some(root), memory_count: 0 },
+        };
+        fs::create_dir_all(self.root.join(id)).map_err(|e| e.to_string())?;
+        self.repositories.insert(id.into(), repository.clone());
+        self.persist_repositories()?;
+        Ok(repository)
+    }
+
+    pub fn update_repository(
+        &mut self,
+        id: &str,
+        input: RepositoryInput,
+    ) -> Result<Repository, String> {
+        let repository = self.validate_repository_update(id, input)?;
+        let previous = &self.repositories[id];
+        if previous.name == repository.name && previous.remote == repository.remote {
+            return Ok(repository);
+        }
+        fs::create_dir_all(self.root.join(&repository.id)).map_err(|e| e.to_string())?;
+        let mut revisions = BTreeMap::new();
         for memory in self.search(Some(id), "")? {
             let path = Path::new(&memory.path);
             let mut document = parse_document(path)?;
-            set(&mut document.meta, "repository_name", &name)?;
-            self.persist_document(
+            set(&mut document.meta, "repository_id", &repository.id)?;
+            set(&mut document.meta, "repository_name", &repository.name)?;
+            set(&mut document.meta, "repository_remote", &repository.remote)?;
+            let updated = self.persist_document(
                 &memory.id,
                 path,
                 &document.meta,
                 &document.markdown,
                 Some(&document.revision),
-                &format!("仓库重命名 · {name}"),
+                &format!("编辑仓库 · {} · {}", repository.name, repository.remote),
             )?;
+            revisions.insert(memory.id, (document.revision, updated.revision));
         }
-        self.repositories.get_mut(id).unwrap().name = name.into();
-        self.persist_repositories()
+        topics::update_repository(&mut self.db, &self.root, id, &repository.id, &revisions)?;
+        if repository.id != id {
+            self.update_file_repository(id, &repository.id)?;
+            self.repositories.remove(id);
+        }
+        self.repositories
+            .insert(repository.id.clone(), repository.clone());
+        self.persist_repositories()?;
+        Ok(repository)
+    }
+
+    fn validate_repository_update(
+        &self,
+        id: &str,
+        input: RepositoryInput,
+    ) -> Result<Repository, String> {
+        let previous = self.repositories.get(id).ok_or("未找到这个仓库")?;
+        let name = repository_name(&input.name)?.to_owned();
+        if previous.basis == "folder" && !input.remote.trim().is_empty() {
+            return Err("文件夹仓库不使用 Git 地址，请在设置中修改项目根目录".into());
+        }
+        let remote = if previous.remote.is_empty() && input.remote.trim().is_empty() {
+            String::new()
+        } else {
+            normalize_remote(&input.remote)?
+        };
+        let updated_id = if remote.is_empty() {
+            id.to_owned()
+        } else {
+            repository_id(&remote)
+        };
+        if updated_id != id {
+            if let Some(existing) = self.repositories.get(&updated_id) {
+                return Err(format!("该 Git 远程地址已接入仓库「{}」", existing.name));
+            }
+        }
+        Ok(Repository {
+            id: updated_id,
+            name,
+            remote,
+            basis: previous.basis.clone(), root: previous.root.clone(),
+            memory_count: previous.memory_count,
+        })
     }
 
     pub fn delete_repository(&mut self, id: &str) -> Result<(), String> {
@@ -385,6 +464,7 @@ impl Vault {
             &trash.join("repository.json"),
             &serde_json::to_vec_pretty(repository).map_err(|e| e.to_string())?,
         )?;
+        topics::trash_repository_files(&self.db, &self.root, id, &trash)?;
         let others = self
             .search(None, "")?
             .into_iter()
@@ -435,6 +515,7 @@ impl Vault {
             fs::rename(path, &destination).map_err(|e| e.to_string())?;
         }
         let transaction = self.db.transaction().map_err(|e| e.to_string())?;
+        topics::delete_repository_records(&transaction, id)?;
         for memory in &memories {
             for sql in [
                 "DELETE FROM relations WHERE from_id=?1 OR to_id=?1",
@@ -609,6 +690,7 @@ impl Vault {
         }
         transaction.commit().map_err(|e| e.to_string())?;
         self.refresh_file_index()?;
+        self.warnings.extend(topics::sync(&self.db, &self.root)?);
         self.persist_repositories()
     }
 
@@ -1385,6 +1467,7 @@ impl Vault {
                 name: field(&document.meta, "repository_name")
                     .unwrap_or_else(|| folder.to_string()),
                 remote: remote.unwrap_or_default(),
+                basis: git_basis(), root: None,
                 memory_count: 0,
             });
         let id = field(&document.meta, "id").unwrap_or_else(|| {

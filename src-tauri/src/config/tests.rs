@@ -191,6 +191,7 @@ fn fixture() -> tempfile::TempDir {
 fn update_input(store: &SettingsStore) -> UpdateSettings {
     let current = store.config();
     UpdateSettings {
+        chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
         chat: ServiceInput {
             provider: None,
             base_url: current.chat.base_url.clone(),
@@ -364,4 +365,28 @@ fn encrypted_key_provider_change_clears_previous_key() {
         reopened.config().chat.provider,
         Some(ServiceProvider::Deepseek)
     ));
+}
+
+#[test]
+fn folder_roots_migrate_legacy_strings_and_keep_id_when_edited() {
+    let fixture = fixture();
+    let first = fixture.path().join("first");
+    let moved = fixture.path().join("moved");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&moved).unwrap();
+    let legacy: FolderRoot = serde_json::from_value(serde_json::json!(first.display().to_string())).unwrap();
+    let mut store = SettingsStore::load(fixture.path(), fixture.path().join("sessions")).unwrap();
+    let mut input = update_input(&store);
+    input.repository_mode = "folder".into();
+    input.repository_roots = vec![legacy.clone()];
+    store.update(input).unwrap();
+    let mut input = update_input(&store);
+    input.repository_mode = "folder".into();
+    input.repository_roots = vec![FolderRoot { id: legacy.id.clone(), path: moved.display().to_string() }];
+    let updated = store.update(input).unwrap();
+    assert_eq!(updated.repository_roots[0].id, legacy.id);
+    assert_eq!(updated.repository_roots[0].path, moved.canonicalize().unwrap().display().to_string());
+    drop(store);
+    let reloaded = SettingsStore::load(fixture.path(), fixture.path().join("sessions")).unwrap();
+    assert_eq!(reloaded.config().repository_roots[0].id, legacy.id);
 }

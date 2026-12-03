@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import type { FileChange, FileView, MemoryGraph, MemoryInput, MemoryRecord, MemoryScope, MemoryStateChange, MemorySummary, ReconcileCandidate, ReconcileSelection, Repository, RepositoryInput, Workspace } from './types';
-import type { AppSettings, SettingsInput, ServiceInput, ConnectionTest, ArchiveStatus } from './types';
+import type { CompactContext, FileChange, FileView, MemoryGraph, MemoryInput, MemoryRecord, MemoryScope, MemoryStateChange, MemorySummary, ReconcileCandidate, ReconcileSelection, Repository, RepositoryInput, Topic, TopicInput, TopicTask, Workspace } from './types';
+import type { AppSettings, ClientSource, CodexCliInfo, SettingsInput, ServiceInput, ConnectionTest, ArchiveStatus, RuleResult, RuleScope } from './types';
 import type { SearchRequest, SearchResponse, McpInfo, McpHttpStatus, MemoryAccess, AppUpdateResult, UpdateInstaller } from './types';
 
 export function workspaceOpen(path?: string): Promise<Workspace> {
@@ -20,8 +20,8 @@ export function repositoryAdd(input: RepositoryInput): Promise<Repository> {
   return invoke('repository_add', { input });
 }
 
-export function repositoryRename(id: string, name: string): Promise<Workspace> {
-  return invoke('repository_rename', { id, name });
+export function repositoryUpdate(id: string, input: RepositoryInput): Promise<Repository> {
+  return invoke('repository_update', { id, input });
 }
 
 export function repositoryDelete(id: string): Promise<Workspace> {
@@ -100,6 +100,38 @@ export function apiModels(service: 'chat' | 'embedding', baseUrl: string, apiKey
   return invoke('api_models', { service, baseUrl, apiKey: apiKey ?? null });
 }
 
+export function codexCliScan(): Promise<CodexCliInfo[]> {
+  return invoke('codex_cli_scan');
+}
+
+export function codexCliInspect(path: string): Promise<CodexCliInfo> {
+  return invoke('codex_cli_inspect', { path });
+}
+
+export function codexCliModels(path: string): Promise<string[]> {
+  return invoke('codex_cli_models', { path });
+}
+
+export function codexCliTest(path: string, model: string): Promise<string> {
+  return invoke('codex_cli_test', { path, model });
+}
+
+export function chooseCodexCliFile(): Promise<string | null> {
+  return open({ directory: false, multiple: false, title: '选择独立 Codex CLI 程序' });
+}
+
+export function chooseProjectDirectory(): Promise<string | null> {
+  return open({ directory: true, multiple: false, title: '选择项目文件夹' });
+}
+
+export function writeMcpRules(client: ClientSource, scope: RuleScope, projectPath = ''): Promise<RuleResult> {
+  return invoke('write_mcp_rules', { client, scope, projectPath });
+}
+
+export function checkMcpRules(client: ClientSource, scope: RuleScope, projectPath = ''): Promise<RuleResult> {
+  return invoke('check_mcp_rules', { client, scope, projectPath });
+}
+
 export function archiveStatus(): Promise<ArchiveStatus> {
   return invoke('archive_status');
 }
@@ -166,4 +198,39 @@ export function previewReconciliation(repositoryId: string | null): Promise<Reco
 
 export function applyReconciliation(selections: ReconcileSelection[]): Promise<number> {
   return invoke('memory_reconcile_apply', { selections });
+}
+
+export function topicList(repositoryId: string | null): Promise<Topic[]> {
+  return invoke('topic_list', { repositoryId });
+}
+
+export function topicRead(id: string): Promise<Topic> {
+  return invoke('topic_read', { id });
+}
+
+export function topicSave(input: TopicInput): Promise<Topic> {
+  return invoke('topic_save', { input });
+}
+
+export function topicTaskPrepare(topicId: string): Promise<TopicTask> {
+  return invoke('topic_task_prepare', { topicId });
+}
+
+export function topicTaskList(repositoryId: string | null): Promise<TopicTask[]> {
+  return invoke('topic_task_list', { repositoryId });
+}
+
+export function topicTaskApply(id: string): Promise<Topic> {
+  return invoke('topic_task_apply', { id });
+}
+
+export function topicContext(repositoryId: string, query: string, maxChars: number): Promise<CompactContext> {
+  return invoke('topic_context', { repositoryId, query, maxChars });
+}
+
+export function topicDraftList(repositoryId: string | null): Promise<import('./types').TopicDraft[]> {
+  return invoke('topic_draft_list', { repositoryId });
+}
+export function topicDraftApply(id: string): Promise<import('./types').Topic> {
+  return invoke('topic_draft_apply', { id });
 }

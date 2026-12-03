@@ -339,3 +339,42 @@ fn truncated_rollout_repositions_without_replaying_completed_history() {
     assert_eq!(batch.turns.len(), 1);
     assert_eq!(batch.turns[0].turn_id, "new");
 }
+
+#[test]
+fn submission_receipts_follow_last_call_and_code_mode_output() {
+    let dir = fixture();
+    let path = dir.path().join("receipts.jsonl");
+    let call = |id: &str, input: &str| json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":id,"input":input}});
+    let output = |id: &str, text: &str| json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":id,"output":[{"type":"input_text","text":text}]}});
+    append(&path, &[
+        meta("receipt-session", "user"), started("one"), message("user", None, "本轮事实"),
+        call("c1", "await tools.mcp__knowtrace__submit_memory({})"),
+        output("c1", "{\"receipt\":\"first\"}"),
+        call("c2", "await tools.mcp__knowtrace__submit_memory({}); await tools.mcp__knowtrace__submit_memory({})"),
+        output("c2", "{\"receipt\":\"second\"}\n{\"receipt\":\"last\"}"),
+        completed("one", "2026-11-21T03:01:00Z"),
+        started("two"), message("user", None, "另一轮"),
+        call("c3", "await tools.mcp__knowtrace__submit_memory({}); await tools.mcp__knowtrace__submit_memory({})"),
+        output("c3", "{\"receipt\":\"earlier\"}\n{\"error\":\"invalid\"}"),
+        completed("two", "2026-11-21T03:02:00Z"),
+        started("three"), message("user", None, "第三轮"),
+        json!({"type":"response_item","payload":{"type":"function_call","name":"mcp__knowtrace__submit_memory","call_id":"direct","arguments":"{}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"direct","output":"{\"receipt\":\"direct-receipt\"}"}}),
+        completed("three", "2026-11-21T03:03:00Z"),
+    ]);
+    let batch = read_rollout(&path, &RolloutCursor::default(), ENABLED).unwrap();
+    assert_eq!(batch.turns.iter().map(|turn| turn.submission_receipt.as_deref()).collect::<Vec<_>>(), vec![Some("last"), Some(""), Some("direct-receipt")]);
+}
+
+#[test]
+fn aborted_turn_returns_claim_receipt_without_archiving() {
+    let directory = fixture(); let path = directory.path().join("claim-aborted.jsonl");
+    append(&path, &[
+        meta("claim-session", "user"), started("turn"), message("user", None, "整理主题"),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"claim","input":"await tools.mcp__knowtrace__claim_memory_task({})"}}),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"claim","output":[{"type":"input_text","text":"{\"claimReceipt\":\"CLAIM-test\"}"}]}}),
+        json!({"timestamp":"2026-11-21T03:01:00Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn"}}),
+    ]);
+    let batch = read_rollout(&path, &RolloutCursor::default(), ENABLED).unwrap();
+    assert!(batch.turns.is_empty()); assert_eq!(batch.ended_claims, vec!["CLAIM-test"]);
+}

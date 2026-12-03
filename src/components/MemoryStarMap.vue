@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayPath } from '../paths';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ChevronDown, ChevronRight, FileText, Focus, GitBranch, Link2, Maximize2, Minus, Plus, RefreshCw, Search, Settings2, X } from 'lucide-vue-next';
 import type { MemoryGraph, MemoryRecord, Repository } from '../types';
@@ -399,7 +400,7 @@ onBeforeUnmount(() => {
       <h2>{{ selectedNode.title }}</h2>
       <div class="star-detail-meta"><span class="star-dot" :style="{ background: colorByRepository ? colors.get(selectedNode.repositoryId) : 'var(--accent)' }" /><span>{{ selectedNode.id }}</span><span>·</span><span>{{ repositoryById.get(selectedNode.repositoryId)?.name ?? selectedNode.repositoryId }}</span></div>
       <template v-if="selectedFile">
-        <p class="star-source file-graph-path">{{ selectedFile.originalPath }}</p>
+        <p class="star-source file-graph-path">{{ displayPath(selectedFile.originalPath) }}</p>
         <div v-if="selectedFile.versions.length" class="star-option">
           <span>备份版本</span>
           <AppSelect :model-value="fileVersionId ?? ''" :options="[...selectedFile.versions].reverse().map(version => ({ value: version.id, label: new Date(version.capturedAt).toLocaleString('zh-CN', { hour12: false }) + ' · ' + version.id.slice(0, 8) }))" aria-label="备份版本" @update:model-value="fileVersionId = $event" />
@@ -435,7 +436,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.star-map { --bg: #0e1a2d; --fg: #e4edf9; --background: var(--bg); --foreground: var(--fg); --surface: #13213a; --side: #0d1a2d; --muted: #a2b3cb; --faint: #7e91ad; --line: #263952; --hover: #172a45; --graph-bg: #080f1d; --graph-line: #2b4264; --graph-muted: #445672; --danger: #f3a5a1; position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--graph-bg); color: var(--fg); border: 1px solid var(--glass-edge); border-radius: var(--radius-shell); container-type: inline-size; container-name: star-map; }
+.star-map { --bg: #0e1a2d; --fg: #e4edf9; --background: var(--bg); --foreground: var(--fg); --surface: #13213a; --side: #0d1a2d; --muted: #b6c6dd; --faint: #7e91ad; --line: #263952; --hover: #172a45; --graph-bg: #080f1d; --graph-line: #6884a8; --graph-muted: #445672; --danger: #f3a5a1; position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--graph-bg); color: var(--fg); border: 1px solid var(--glass-edge); border-radius: var(--radius-shell); container-type: inline-size; container-name: star-map; }
 .star-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline-offset: -4px; }
 .star-canvas.dragging { cursor: grabbing; }
 .star-canvas.node-hovered { cursor: pointer; }
@@ -482,6 +483,7 @@ onBeforeUnmount(() => {
 .star-panel-heading h2 { font-size: 15px; font-weight: 550; }
 .star-legend .star-dot { background: currentColor; }
 .star-diamond { border-radius: 0 !important; transform: rotate(45deg); }
+.star-legend .star-diamond { background: transparent; border: 1px solid currentColor; box-shadow: 0 0 5px #b6c6dd60; }
 .file-graph-path { overflow-wrap: anywhere; }
 .star-selected-chip { color: var(--accent-text); background: var(--soft); border: 1px solid var(--accent-line); border-radius: var(--radius-pill); padding: 4px 7px; font-size: 10px; font-weight: 500; }
 .star-detail { padding: 14px 16px; }

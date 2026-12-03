@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayPath } from '../paths';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ChevronLeft, ChevronRight, ExternalLink, FileText } from 'lucide-vue-next';
 import UsageDrawer from './UsageDrawer.vue';
@@ -95,7 +96,7 @@ onBeforeUnmount(() => { version++; });
           <div v-if="data.totalRecords > 100" class="usage-pagination"><button class="icon-button" :disabled="page === 0 || loading" aria-label="上一页记录" @click="page--"><ChevronLeft :size="16" /></button><span>{{ page + 1 }} / {{ Math.ceil(data.totalRecords / 100) }}</span><button class="icon-button" :disabled="(page + 1) * 100 >= data.totalRecords || loading" aria-label="下一页记录" @click="page++"><ChevronRight :size="16" /></button></div>
         </div>
         <dl v-else-if="selected" class="detail-source">
-          <div><dt>来源客户端</dt><dd>{{ clientLabel(selected.client) }}</dd></div><div><dt>日志文件</dt><dd>{{ selected.file }}</dd></div><div><dt>记录位置</dt><dd>{{ selected.client === 'harness' && selected.file.endsWith('.zstd') ? '解压后第' : '第' }} {{ selected.line }} 行</dd></div><div><dt>用量依据</dt><dd>{{ { response: '响应级用量', last: '日志单次用量', cumulative: '累计新增用量', 'harness-buckets': 'Harness 分项用量' }[selected.basis] ?? selected.basis }}</dd></div><div><dt>供应商标识</dt><dd>{{ selected.provider || '未记录' }}</dd></div><div><dt>服务档位</dt><dd>{{ selected.tier || '未记录，参考价格使用默认档位' }}</dd></div><div><dt>工作目录</dt><dd>{{ selected.project }}</dd></div><div><dt>线程 / 轮次</dt><dd>{{ selected.threadId }} / {{ selected.turnId || '未记录' }}</dd></div>
+          <div><dt>来源客户端</dt><dd>{{ clientLabel(selected.client) }}</dd></div><div><dt>日志文件</dt><dd>{{ displayPath(selected.file) }}</dd></div><div><dt>记录位置</dt><dd>{{ selected.client === 'harness' && selected.file.endsWith('.zstd') ? '解压后第' : '第' }} {{ selected.line }} 行</dd></div><div><dt>用量依据</dt><dd>{{ { response: '响应级用量', last: '日志单次用量', cumulative: '累计新增用量', 'harness-buckets': 'Harness 分项用量' }[selected.basis] ?? selected.basis }}</dd></div><div><dt>供应商标识</dt><dd>{{ selected.provider || '未记录' }}</dd></div><div><dt>服务档位</dt><dd>{{ selected.tier || '未记录，参考价格使用默认档位' }}</dd></div><div><dt>工作目录</dt><dd>{{ displayPath(selected.project) }}</dd></div><div><dt>线程 / 轮次</dt><dd>{{ selected.threadId }} / {{ selected.turnId || '未记录' }}</dd></div>
         </dl>
       </section>
       <section v-if="data.memories.length" class="detail-section"><h4>关联归档事项</h4><button v-for="memory in data.memories" :key="memory.id" class="detail-memory text-button" @click="emit('openMemory', memory.id)"><FileText :size="14" />{{ memory.title }}</button></section>

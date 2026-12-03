@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chatModels, createServiceDraft, serviceInput } from '../src/model-services.ts';
+import { chatModels, createServiceDraft, providerKeyGuides, providers, serviceInput } from '../src/model-services.ts';
 
 const saved = { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', hasApiKey: true };
 const existing = createServiceDraft('chat', saved);
@@ -17,7 +17,12 @@ assert.equal(serviceInput(deepseek, saved).apiKey, '');
 deepseek.apiKey = 'new-provider-key';
 assert.equal(serviceInput(deepseek, saved).apiKey, 'new-provider-key');
 assert.equal(createServiceDraft('chat', { ...saved, baseUrl: 'https://api.deepseek.com/v1' }).provider, 'deepseek');
+assert.equal(createServiceDraft('chat', { ...saved, baseUrl: 'https://aihubmix.com/v1' }).provider, 'aihubmix');
 assert.equal(createServiceDraft('chat', { ...saved, provider: 'custom' }).provider, 'custom');
+assert.ok(providers.some(item => item.value === 'aihubmix' && item.baseUrl === 'https://aihubmix.com/v1'));
+assert.ok(providerKeyGuides.aihubmix.consoleUrl && providerKeyGuides.aihubmix.docsUrl);
+assert.equal(providerKeyGuides.custom.consoleUrl, null);
+assert.equal(providerKeyGuides.custom.docsUrl, null);
 
 const custom = createServiceDraft('embedding', { ...saved, baseUrl: 'http://localhost:1234/v1', model: 'local-embed' });
 assert.equal(custom.provider, 'custom');
@@ -25,4 +30,4 @@ assert.equal(custom.model, 'local-embed');
 assert.equal(createServiceDraft('chat').model, 'gpt-6.2-astra');
 assert.equal(createServiceDraft('embedding').model, 'text-embedding-3-large');
 assert.deepEqual(chatModels.openai.map(model => model.value), ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra']);
-console.log('模型预设、旧配置保留、跨服务密钥隔离检查通过');
+console.log('模型预设、AiHubMix、Key 指南、旧配置保留与跨服务密钥隔离检查通过');

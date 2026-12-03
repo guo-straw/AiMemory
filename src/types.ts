@@ -139,7 +139,35 @@ export interface MemoryInput {
   source?: string | null;
 }
 
-export type ServiceProvider = 'openai' | 'deepseek' | 'custom';
+export type ServiceProvider = 'openai' | 'deepseek' | 'aihubmix' | 'custom';
+export type ChatBackend = 'api' | 'codexCli';
+export type RepositoryMode = 'git' | 'folder';
+
+export interface FolderRoot {
+  id: string;
+  path: string;
+}
+
+export interface CodexCliInfo {
+  path: string;
+  version: string;
+  loginStatus: string;
+}
+
+export interface CodexCliTestResult {
+  success: boolean;
+  message: string;
+  usage: { inputTokens: number; outputTokens: number; reported: boolean } | null;
+}
+
+export type RuleScope = 'user' | 'project';
+
+export interface RuleResult {
+  path: string;
+  rule: string;
+  written: boolean;
+  error: string | null;
+}
 
 export interface ServiceConfig {
   provider?: ServiceProvider | null;
@@ -166,6 +194,11 @@ export interface AppSettings {
   archiveEnabled: boolean;
   archiveStartedAt: string | null;
   runInBackground: boolean;
+  chatBackend?: ChatBackend;
+  codexCliPath?: string;
+  codexCliModel?: string;
+  repositoryMode?: RepositoryMode;
+  repositoryRoots?: FolderRoot[];
 }
 
 export interface SettingsInput {
@@ -176,6 +209,11 @@ export interface SettingsInput {
   archiveSources: ClientSource[];
   archiveEnabled: boolean;
   runInBackground: boolean;
+  chatBackend?: ChatBackend;
+  codexCliPath?: string;
+  codexCliModel?: string;
+  repositoryMode?: RepositoryMode;
+  repositoryRoots?: FolderRoot[];
 }
 
 export interface ConnectionTest {
@@ -193,7 +231,10 @@ export interface ArchiveTurn {
   sessionId: string;
   turnId: string;
   completedAt: string;
-  status: 'pending' | 'extracting' | 'saved' | 'failed' | 'skipped';
+  status: 'pending' | 'extracting' | 'cli_extracting' | 'saved' | 'failed' | 'skipped' | 'unassigned';
+  archiveSource?: 'assistant' | 'cli' | 'api' | null;
+  fallbackReason?: string | null;
+  cliFallback?: boolean;
   memoryCount: number;
   chatInputTokens: number;
   chatOutputTokens: number;
@@ -211,6 +252,24 @@ export interface ArchiveStatus {
   processedTurns: number;
   writtenMemories: number;
   memoryWrites: number;
+  assistantTurns?: number;
+  cliTurns?: number;
+  apiTurns?: number;
+  apiRequests?: number;
+  testRequests?: number;
+  testInputTokens?: number;
+  testOutputTokens?: number;
+  testUsageIncomplete?: boolean;
+  memoryEmbeddingRequests?: number;
+  memoryEmbeddingInputTokens?: number;
+  memoryEmbeddingUsageIncomplete?: boolean;
+  queryEmbeddingRequests?: number;
+  queryEmbeddingInputTokens?: number;
+  queryEmbeddingUsageIncomplete?: boolean;
+  cliRequests?: number;
+  cliInputTokens?: number;
+  cliOutputTokens?: number;
+  cliUsageIncomplete?: boolean;
   pendingEmbeddings: number;
   failedEmbeddings: number;
   failedEmbeddingDetails: { memoryId: string; error: string | null }[];
@@ -323,4 +382,56 @@ export interface ReconcileCandidate extends ReconcileSelection {
   previousAsOf: string | null;
   currentAsOf: string | null;
   canForget: boolean;
+}
+
+export interface TopicMember {
+  memoryId: string;
+  sourceRevision: string;
+  currentRevision: string | null;
+  title: string | null;
+  changed: boolean;
+}
+
+export interface Topic {
+  id: string;
+  repositoryId: string;
+  title: string;
+  content: string;
+  revision: number;
+  owner: string;
+  updatedAt: string;
+  stale: boolean;
+  members: TopicMember[];
+}
+
+export interface TopicInput {
+  id?: string | null;
+  repositoryId: string;
+  title: string;
+  content: string;
+  memoryIds: string[];
+  revision?: number | null;
+}
+
+export interface TopicTask {
+  id: string;
+  topicId: string;
+  inputHash: string;
+  topicRevision: number;
+  members: TopicMember[];
+  status: 'waiting' | 'claimed' | 'review' | 'applied' | 'conflict' | string;
+  claimant: string | null;
+  proposal: string | null;
+  createdAt: string;
+}
+
+export interface CompactContext {
+  text: string;
+  estimatedTokens: number;
+  maxChars: number;
+  truncated: boolean;
+}
+
+export interface TopicDraft {
+  id: string; repositoryId: string; title: string; content: string; memoryIds: string[]; sourceRevisions: string[]; status: string; topicId: string | null; createdAt: string;
 }

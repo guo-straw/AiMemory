@@ -8,6 +8,7 @@ const downloadError = ref('');
 </script>
 
 <script setup lang="ts">
+import { displayPath } from '../paths';
 import { computed } from 'vue';
 import { Download, ExternalLink, FolderOpen, PackageOpen, RefreshCw } from 'lucide-vue-next';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
@@ -121,7 +122,7 @@ async function openRelease() {
       </div>
       <div class="update-result" role="status">
         <template v-if="savedPath">
-          <p class="path-text">安装包已保存至 {{ savedPath }}</p>
+          <p class="path-text">安装包已保存至 {{ displayPath(savedPath) }}</p>
           <p v-if="windowsInstaller">按安装向导沿用原目录升级。若提示知迹正在运行，请在系统托盘菜单中选择「完全退出」。</p>
           <p v-else>打开磁盘映像后，请从知迹菜单栏图标选择「完全退出」，再把新版拖到「应用程序」，选择「替换」。</p>
         </template>

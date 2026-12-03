@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "knowtrace"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "axum",
  "blake3",
@@ -2507,6 +2507,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml 0.8.2",
  "url",
  "uuid",
  "zip",

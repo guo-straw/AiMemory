@@ -159,7 +159,9 @@ export class StarMapRenderer {
       const perspective = 3.5 / (3.5 - depth * .65);
       const focused = node.id === emphasis || neighbors.has(node.id);
       const matched = !term || graphSearchText(node).toLocaleLowerCase().includes(term);
-      const radius = Math.min(11, 2.8 + Math.sqrt(node.degree) * .95 + (node.id === this.anchorId ? 3.2 : 0)) * perspective * Math.sqrt(this.zoom) * this.appearance.nodeSize / 100;
+      const baseRadius = node.type === 'file' ? 4.6 + Math.sqrt(node.degree) * .6
+        : 2.8 + Math.sqrt(node.degree) * .95 + (node.id === this.anchorId ? 3.2 : 0);
+      const radius = Math.min(11, baseRadius) * perspective * Math.sqrt(this.zoom) * this.appearance.nodeSize / 100;
       return { node, x: centerX + x * scale * perspective, y: centerY + y * scale * perspective, depth, radius,
         color: this.appearance.colorByRepository ? this.appearance.colors.get(node.repositoryId) ?? this.palette.accent : this.palette.accent,
         alpha: Math.min(1, (.65 + perspective * .22) * node.freshness) * (emphasis && !focused ? .16 : 1) * (!matched ? .13 : 1), focused, matched };
@@ -185,9 +187,9 @@ export class StarMapRenderer {
         ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y);
       }
       ctx.strokeStyle = crossRepository ? '#d2a46f' : focused ? this.palette.accent : this.palette.line;
-      ctx.lineWidth = (focused ? 1.5 : .65) * this.appearance.lineWidth / 100;
-      ctx.setLineDash(attached ? [4, 3] : []);
-      ctx.globalAlpha = focused ? .9 : emphasis ? .035 : .21; ctx.stroke();
+      ctx.lineWidth = (focused ? 1.5 : attached ? 1 : .7) * this.appearance.lineWidth / 100;
+      ctx.setLineDash(attached ? [5, 4] : []);
+      ctx.globalAlpha = focused ? .9 : emphasis ? .06 : attached ? .56 : .28; ctx.stroke();
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
@@ -201,18 +203,24 @@ export class StarMapRenderer {
       const size = point.radius * (selected ? 9 : 6.5);
       ctx.globalAlpha = point.alpha;
       if (point.node.type === 'file') {
-        const radius = point.radius * 1.35;
+        const radius = point.radius;
+        const glowSize = radius * (selected ? 7 : 5);
+        ctx.globalAlpha = point.alpha * .45;
+        ctx.drawImage(this.starSprite(point.color), point.x - glowSize / 2, point.y - glowSize / 2, glowSize, glowSize);
+        ctx.globalAlpha = point.alpha;
         ctx.beginPath();
         ctx.moveTo(point.x, point.y - radius);
         ctx.lineTo(point.x + radius, point.y);
         ctx.lineTo(point.x, point.y + radius);
         ctx.lineTo(point.x - radius, point.y);
         ctx.closePath();
-        ctx.fillStyle = point.color;
+        ctx.fillStyle = this.palette.background;
         ctx.fill();
-        ctx.strokeStyle = this.palette.foreground;
-        ctx.lineWidth = selected ? 1.3 : .7;
+        ctx.strokeStyle = point.color;
+        ctx.lineWidth = selected ? 1.8 : 1.3;
         ctx.stroke();
+        ctx.fillStyle = this.palette.foreground;
+        ctx.beginPath(); ctx.arc(point.x, point.y, Math.min(2, radius * .2), 0, Math.PI * 2); ctx.fill();
       } else {
         ctx.drawImage(this.starSprite(point.color), point.x - size / 2, point.y - size / 2, size, size);
       }
@@ -234,11 +242,11 @@ export class StarMapRenderer {
     const ordered = visible.sort((left, right) => priority(right) - priority(left) || right.depth - left.depth);
     const budget = ordered.length * visibility;
     const candidates = ordered.slice(0, Math.ceil(budget));
-    // At full detail every visible node gets a title; paint important titles on top.
+    // Full detail keeps every title; draw the focused titles last if space runs out.
     if (visibility === 1) candidates.reverse();
     for (const [rank, point] of candidates.entries()) {
       const selected = point.node.id === emphasis;
-      ctx.font = `${selected ? 550 : 400} ${selected ? 13 : 11}px ${this.palette.font}`;
+      ctx.font = `${selected ? 550 : 400} ${selected ? 13 : 12}px ${this.palette.font}`;
       const limit = Math.max(1, Math.min(240, width - 32));
       const lines: string[] = [];
       let line = '';
@@ -250,15 +258,20 @@ export class StarMapRenderer {
       lines.push(line);
       const boxWidth = Math.max(...lines.map(text => ctx.measureText(text).width)) + 16;
       const boxHeight = lines.length * 16 + 8 + (selected ? 18 : 0);
-      const left = Math.max(8, Math.min(width - boxWidth - 8, point.x - boxWidth / 2));
       const below = point.y + point.radius + 10, above = point.y - point.radius - 10 - boxHeight;
-      let y = Math.max(top, Math.min(bottom - boxHeight, below));
-      const collides = (y: number) => this.labels.some(box => left < box.x + box.width + 5 && left + boxWidth > box.x - 5 && y < box.y + box.height + 3 && y + boxHeight > box.y - 3);
-      if (collides(y)) {
-        if (above >= top && !collides(above)) y = above;
-        else if (visibility < 1) continue;
-      }
-      ctx.globalAlpha = (selected ? 1 : .78) * point.alpha * (visibility === 1 ? 1 : Math.min(1, budget - rank));
+      const placements = [
+        { x: point.x - boxWidth / 2, y: below },
+        { x: point.x - boxWidth / 2, y: above },
+        { x: point.x + point.radius + 12, y: point.y - boxHeight / 2 },
+        { x: point.x - point.radius - 12 - boxWidth, y: point.y - boxHeight / 2 },
+      ].map(position => ({ x: Math.max(8, Math.min(width - boxWidth - 8, position.x)), y: Math.max(top, Math.min(bottom - boxHeight, position.y)) }));
+      const collisionCount = (position: { x: number; y: number }) => this.labels.filter(box =>
+        position.x < box.x + box.width + 5 && position.x + boxWidth > box.x - 5 && position.y < box.y + box.height + 3 && position.y + boxHeight > box.y - 3
+      ).length;
+      const placement = placements.map(position => ({ ...position, collisions: collisionCount(position) })).sort((left, right) => left.collisions - right.collisions)[0];
+      if (placement.collisions && visibility < 1 && !selected) continue;
+      const { x: left, y } = placement;
+      ctx.globalAlpha = (selected ? 1 : .94) * point.alpha * (visibility === 1 || selected ? 1 : Math.min(1, budget - rank));
       if (selected) { ctx.fillStyle = '#111e32ed'; ctx.beginPath(); ctx.roundRect(left, y, boxWidth, boxHeight, 6); ctx.fill(); }
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillStyle = selected ? this.palette.foreground : this.palette.muted;

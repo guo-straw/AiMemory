@@ -325,7 +325,7 @@ fn usage_detail_finds_each_archived_memory_once_by_session() {
 }
 
 #[test]
-fn repository_rename_keeps_identity_and_delete_removes_links_after_rebuild() {
+fn repository_name_edit_keeps_identity_and_delete_removes_links_after_rebuild() {
     let root = fixture();
     let mut vault = Vault::open(root.path()).unwrap();
     let frontend = add_repository(&mut vault, "frontend");
@@ -337,10 +337,24 @@ fn repository_rename_keeps_identity_and_delete_removes_links_after_rebuild() {
     input.related_ids.push(first.summary.id.clone());
     let second = vault.save(input).unwrap();
     let original = fs::read(&first.summary.path).unwrap();
-    assert!(vault.rename_repository(&frontend.id, "  ").is_err());
+    assert!(vault
+        .update_repository(
+            &frontend.id,
+            RepositoryInput {
+                name: "  ".into(),
+                remote: frontend.remote.clone()
+            }
+        )
+        .is_err());
     assert_eq!(fs::read(&first.summary.path).unwrap(), original);
     vault
-        .rename_repository(&frontend.id, "  前端仓库  ")
+        .update_repository(
+            &frontend.id,
+            RepositoryInput {
+                name: "  前端仓库  ".into(),
+                remote: frontend.remote.clone(),
+            },
+        )
         .unwrap();
     let renamed = vault
         .workspace()
@@ -437,6 +451,153 @@ fn update_log_tracks_real_changes_and_plain_markdown_summary_ignores_the_log() {
         vault.read(&edited.summary.id).unwrap().revision,
         observed.revision
     );
+}
+
+#[test]
+fn repository_remote_edit_preserves_memories_files_and_rebuilds() {
+    let root = fixture();
+    let project = fixture();
+    for args in [
+        vec!["init", "--quiet"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/aimemory-demo/before.git",
+        ],
+    ] {
+        assert!(crate::git::command()
+            .arg("-C")
+            .arg(project.path())
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let design = project.path().join("screen.svg");
+    fs::write(&design, "<svg>first</svg>").unwrap();
+    let mut vault = Vault::open(root.path()).unwrap();
+    let previous = add_repository(&mut vault, "before");
+    let other = add_repository(&mut vault, "other");
+    let record = vault
+        .save(new_memory(&previous, "设计依据", "## 结论\n保留设计。\n"))
+        .unwrap();
+    let record = vault
+        .change_file(
+            &record.summary.id,
+            &record.revision,
+            FileChange::Add {
+                path: design.clone(),
+            },
+        )
+        .unwrap();
+    let file_id = record.attachments[0].file_id.clone();
+    let backup = record.attachments[0].backup_path.clone().unwrap();
+    let original_path = record.summary.path.clone();
+    let mut related = new_memory(&other, "关联说明", "跨仓库关联。");
+    related.related_ids.push(record.summary.id.clone());
+    let related = vault.save(related).unwrap();
+    vault
+        .change_state(
+            &record.summary.id,
+            &record.revision,
+            MemoryStateChange::Forget,
+        )
+        .unwrap();
+    let original = fs::read(&original_path).unwrap();
+    for remote in ["not-a-git-remote", other.remote.as_str(), ""] {
+        assert!(vault
+            .update_repository(
+                &previous.id,
+                RepositoryInput {
+                    name: "新的名称".into(),
+                    remote: remote.into()
+                }
+            )
+            .is_err());
+        assert_eq!(fs::read(&original_path).unwrap(), original);
+        assert_eq!(vault.repositories[&previous.id].remote, previous.remote);
+    }
+    let updated = vault
+        .update_repository(
+            &previous.id,
+            RepositoryInput {
+                name: "  设计仓库  ".into(),
+                remote: "git@github.com:aimemory-demo/after.git".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        updated.id,
+        repository_id("https://github.com/aimemory-demo/after")
+    );
+    assert_eq!(updated.name, "设计仓库");
+    assert!(!vault.repositories.contains_key(&previous.id));
+    assert_eq!(vault.repositories.len(), 2);
+    let edited = vault.read(&record.summary.id).unwrap();
+    assert_eq!(edited.summary.repository_id, updated.id);
+    assert_eq!(edited.summary.path, original_path);
+    assert!(edited.summary.state.forgotten());
+    assert_eq!(edited.related_ids, vec![related.summary.id]);
+    assert_eq!(edited.attachments[0].backup_path.as_ref(), Some(&backup));
+    assert_eq!(fs::read(&backup).unwrap(), b"<svg>first</svg>");
+    assert_eq!(vault.manifest(&file_id).unwrap().repository_id, updated.id);
+    let unchanged = fs::read(&original_path).unwrap();
+    vault
+        .update_repository(
+            &updated.id,
+            RepositoryInput {
+                name: updated.name.clone(),
+                remote: "https://github.com/aimemory-demo/after.git/".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(fs::read(&original_path).unwrap(), unchanged);
+    assert_eq!(
+        vault
+            .add_repository(RepositoryInput {
+                name: "自动归档".into(),
+                remote: updated.remote.clone()
+            })
+            .unwrap()
+            .id,
+        updated.id
+    );
+    drop(vault);
+    let mut vault = Vault::open(root.path()).unwrap();
+    vault.rebuild().unwrap();
+    assert_eq!(vault.workspace().unwrap().repositories.len(), 2);
+    assert_eq!(vault.search(Some(&updated.id), "").unwrap().len(), 1);
+    assert!(vault
+        .read(&record.summary.id)
+        .unwrap()
+        .summary
+        .state
+        .forgotten());
+    assert!(crate::git::command()
+        .arg("-C")
+        .arg(project.path())
+        .args(["remote", "set-url", "origin", &updated.remote])
+        .status()
+        .unwrap()
+        .success());
+    fs::write(&design, "<svg>second</svg>").unwrap();
+    let next = vault
+        .save(new_memory(&updated, "后续设计", "新一轮设计。"))
+        .unwrap();
+    let next = vault
+        .change_file(
+            &next.summary.id,
+            &next.revision,
+            FileChange::Add { path: design },
+        )
+        .unwrap();
+    assert_eq!(
+        next.attachments[0].file_id, file_id,
+        "editing the Git remote must keep subsequent snapshots in the existing file history"
+    );
+    assert_eq!(vault.manifest(&file_id).unwrap().versions.len(), 2);
+    assert_eq!(vault.list_files().unwrap().len(), 1);
 }
 
 #[test]
@@ -1294,4 +1455,127 @@ fn preview_leaves_markdown_untouched_and_applies_only_selected_candidate() {
     assert!(!previous.summary.state.forgotten());
     assert!(vault.read("MEM-legacy-2").unwrap().summary.state.current());
     assert!(vault.apply_reconciliation(&[selection]).is_err());
+}
+
+#[test]
+fn folder_repository_keeps_id_when_root_changes_and_reopens() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault_path = temp.path().join("vault");
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let mut vault = Vault::open(&vault_path).unwrap();
+    let original = vault.ensure_folder_repository("folder-123", first.to_str().unwrap()).unwrap();
+    let moved = vault.ensure_folder_repository("folder-123", second.to_str().unwrap()).unwrap();
+    assert_eq!(original.id, moved.id);
+    drop(vault);
+    let vault = Vault::open(&vault_path).unwrap();
+    let actual = vault.workspace().unwrap().repositories.into_iter().find(|r| r.id == "folder-123").unwrap();
+    assert_eq!(actual.basis, "folder");
+    assert_eq!(actual.root.as_deref(), Some(second.canonicalize().unwrap().to_str().unwrap()));
+    assert!(actual.remote.is_empty());
+}
+
+#[test]
+fn repository_remote_change_migrates_topics_and_drafts() {
+    let root = fixture(); let mut vault = Vault::open(root.path()).unwrap();
+    let source = add_repository(&mut vault, "topic-repo"); let other = add_repository(&mut vault, "other-topic-repo");
+    let a = vault.save(new_memory(&source, "第一事项", "第一事实")).unwrap();
+    let b = vault.save(new_memory(&source, "第二事项", "第二事实")).unwrap();
+    let c = vault.save(new_memory(&other, "其他事项", "其他事实")).unwrap();
+    let topic = vault.save_topic(TopicInput { id:None, repository_id:source.id.clone(), title:"原主题".into(), content:"主题结论".into(), memory_ids:vec![a.summary.id.clone()], revision:None }).unwrap();
+    let other_topic = vault.save_topic(TopicInput { id:None, repository_id:other.id.clone(), title:"其他主题".into(), content:"其他结论".into(), memory_ids:vec![c.summary.id], revision:None }).unwrap();
+    let task = vault.prepare_topic_task(&topic.id).unwrap();
+    vault.claim_topic_task(&task.id, "codex", false).unwrap();
+    let draft = vault.propose_topic_draft(TopicDraftInput { repository_id:source.id.clone(), title:"待审草稿".into(), content:"草稿内容".into(), memory_ids:vec![a.summary.id,b.summary.id] }).unwrap();
+    let changed = vault.update_repository(&source.id, RepositoryInput {name:"改名仓库".into(),remote:"https://github.com/example/changed-topic.git".into()}).unwrap();
+    assert_ne!(changed.id, source.id);
+    assert_eq!(vault.topics(Some(&changed.id)).unwrap()[0].id, topic.id);
+    assert!(vault.topics(Some(&source.id)).unwrap().is_empty());
+    assert_eq!(vault.topic_draft(&draft.id).unwrap().repository_id, changed.id);
+    assert_eq!(vault.topics(Some(&other.id)).unwrap()[0].id, other_topic.id);
+    drop(vault);
+    let mut vault = Vault::open(root.path()).unwrap();
+    assert_eq!(vault.topic(&topic.id).unwrap().repository_id, changed.id);
+    assert!(!vault.topic(&topic.id).unwrap().stale);
+    assert_eq!(vault.topic_drafts(Some(&changed.id)).unwrap()[0].id, draft.id);
+    assert_eq!(vault.submit_topic_task(&task.id, "codex", "整理后结论").unwrap().status, "review");
+    assert_eq!(vault.apply_topic_draft(&draft.id).unwrap().repository_id, changed.id);
+}
+
+#[test]
+fn deleting_repository_moves_topics_to_recoverable_trash_and_cleans_only_its_records() {
+    let root = fixture(); let mut vault = Vault::open(root.path()).unwrap();
+    let source = add_repository(&mut vault, "delete-topic"); let other = add_repository(&mut vault, "keep-topic");
+    let a = vault.save(new_memory(&source, "第一事项", "第一事实")).unwrap();
+    let b = vault.save(new_memory(&source, "第二事项", "第二事实")).unwrap();
+    let c = vault.save(new_memory(&other, "其他事项", "其他事实")).unwrap();
+    let d = vault.save(new_memory(&other, "其他第二事项", "其他事实")).unwrap();
+    let original_a = PathBuf::from(&a.summary.path); let original_b = PathBuf::from(&b.summary.path);
+    let topic = vault.save_topic(TopicInput { id:None, repository_id:source.id.clone(), title:"要回收的主题".into(), content:"主题正文".into(), memory_ids:vec![a.summary.id.clone()], revision:None }).unwrap();
+    let other_topic = vault.save_topic(TopicInput { id:None, repository_id:other.id.clone(), title:"保留主题".into(), content:"保留正文".into(), memory_ids:vec![c.summary.id.clone()], revision:None }).unwrap();
+    let other_task = vault.prepare_topic_task(&other_topic.id).unwrap();
+    let other_draft = vault.propose_topic_draft(TopicDraftInput {repository_id:other.id.clone(),title:"保留草稿".into(),content:"保留草稿正文".into(),memory_ids:vec![c.summary.id,d.summary.id]}).unwrap();
+    let task = vault.prepare_topic_task(&topic.id).unwrap();
+    vault.claim_topic_task(&task.id,"codex",false).unwrap(); vault.issue_topic_claim_receipt(&task.id).unwrap();
+    let draft = vault.propose_topic_draft(TopicDraftInput {repository_id:source.id.clone(),title:"草稿".into(),content:"草稿正文".into(),memory_ids:vec![a.summary.id,b.summary.id]}).unwrap();
+    let topic_file = root.path().join(".aimemory/topics").join(format!("{}.md",topic.id));
+    let expected = fs::read(&topic_file).unwrap();
+    vault.delete_repository(&source.id).unwrap();
+    assert!(!topic_file.exists()); assert!(vault.topic(&topic.id).is_err()); assert!(vault.topic_task(&task.id).is_err()); assert!(vault.topic_draft(&draft.id).is_err());
+    let trash = fs::read_dir(root.path().join(".aimemory/trash")).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.file_name().unwrap().to_string_lossy().starts_with(&source.id)).unwrap();
+    assert_eq!(fs::read(trash.join("topics").join(format!("{}.md", topic.id))).unwrap(), expected);
+    let backup: serde_json::Value = serde_json::from_slice(&fs::read(trash.join("topic-data.json")).unwrap()).unwrap();
+    assert_eq!(backup["drafts"][0]["content"], "草稿正文");
+    assert_eq!(backup["tasks"][0]["id"], task.id);
+    assert_eq!(backup["claims"][0]["task_id"], task.id);
+    assert_eq!(backup["members"][0]["topic_id"], topic.id);
+    vault.refresh().unwrap(); vault.rebuild().unwrap(); drop(vault);
+    let mut vault = Vault::open(root.path()).unwrap();
+    assert!(vault.topic(&topic.id).is_err()); assert_eq!(vault.topic(&other_topic.id).unwrap().title,"保留主题");
+    assert_eq!(vault.topic_task(&other_task.id).unwrap().topic_id, other_topic.id);
+    assert_eq!(vault.topic_draft(&other_draft.id).unwrap().title, "保留草稿");
+    vault.add_repository(RepositoryInput {name:source.name.clone(),remote:source.remote.clone()}).unwrap();
+    for path in [&original_a, &original_b] {
+        let relative = path.strip_prefix(root.path().canonicalize().unwrap()).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(trash.join("memories").join(relative), path).unwrap();
+    }
+    fs::copy(trash.join("topics").join(format!("{}.md", topic.id)), &topic_file).unwrap();
+    vault.refresh().unwrap();
+    assert_eq!(vault.topic(&topic.id).unwrap().content, "主题正文");
+}
+
+#[test]
+fn repository_remote_change_does_not_clear_existing_topic_or_draft_conflicts() {
+    let root = fixture(); let mut vault = Vault::open(root.path()).unwrap();
+    let repo = add_repository(&mut vault, "stale-topic");
+    let a = vault.save(new_memory(&repo, "事项一", "旧结论")).unwrap();
+    let b = vault.save(new_memory(&repo, "事项二", "其他结论")).unwrap();
+    let topic = vault.save_topic(TopicInput {id:None,repository_id:repo.id.clone(),title:"主题".into(),content:"旧主题".into(),memory_ids:vec![a.summary.id.clone()],revision:None}).unwrap();
+    let task = vault.prepare_topic_task(&topic.id).unwrap();
+    vault.claim_topic_task(&task.id, "codex", false).unwrap();
+    let draft = vault.propose_topic_draft(TopicDraftInput {repository_id:repo.id.clone(),title:"草稿".into(),content:"草稿内容".into(),memory_ids:vec![a.summary.id.clone(),b.summary.id]}).unwrap();
+    let mut edit = new_memory(&repo, "事项一", "人工新结论"); edit.id=Some(a.summary.id); edit.revision=Some(a.revision);
+    vault.save(edit).unwrap(); assert!(vault.topic(&topic.id).unwrap().stale);
+    let changed = vault.update_repository(&repo.id, RepositoryInput {name:"新仓库".into(),remote:"https://github.com/example/stale-new.git".into()}).unwrap();
+    assert!(vault.topic(&topic.id).unwrap().stale);
+    assert_eq!(vault.topic_draft(&draft.id).unwrap().repository_id, changed.id);
+    assert!(vault.apply_topic_draft(&draft.id).unwrap_err().contains("来源已变更"));
+    assert!(vault.submit_topic_task(&task.id, "codex", "新建议").is_err());
+}
+
+#[test]
+fn repository_name_change_keeps_topic_and_draft_revisions_current() {
+    let root = fixture(); let mut vault = Vault::open(root.path()).unwrap();
+    let repo = add_repository(&mut vault, "rename-topic");
+    let a = vault.save(new_memory(&repo, "事项一", "结论一")).unwrap();
+    let b = vault.save(new_memory(&repo, "事项二", "结论二")).unwrap();
+    let topic = vault.save_topic(TopicInput {id:None,repository_id:repo.id.clone(),title:"主题".into(),content:"主题正文".into(),memory_ids:vec![a.summary.id.clone()],revision:None}).unwrap();
+    let draft = vault.propose_topic_draft(TopicDraftInput {repository_id:repo.id.clone(),title:"草稿".into(),content:"草稿正文".into(),memory_ids:vec![a.summary.id,b.summary.id]}).unwrap();
+    let updated = vault.update_repository(&repo.id, RepositoryInput {name:"新名称".into(),remote:repo.remote}).unwrap();
+    assert_eq!(updated.id, repo.id);
+    assert!(!vault.topic(&topic.id).unwrap().stale);
+    assert_eq!(vault.apply_topic_draft(&draft.id).unwrap().repository_id, repo.id);
 }

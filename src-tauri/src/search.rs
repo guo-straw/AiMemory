@@ -202,6 +202,9 @@ impl SearchEngine {
                 cache_key TEXT PRIMARY KEY, owner TEXT NOT NULL,
                 expires_at INTEGER NOT NULL, vector BLOB, dimensions INTEGER
             );
+            CREATE TABLE IF NOT EXISTS query_embedding_usage (
+                request_id TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL, incomplete INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS search_events (
                 id TEXT PRIMARY KEY, query_hash TEXT NOT NULL, mode TEXT NOT NULL,
                 cached INTEGER NOT NULL, remote_requests INTEGER NOT NULL, input_tokens INTEGER NOT NULL,
@@ -696,6 +699,7 @@ impl SearchEngine {
                                     ],
                                 )
                                 .map_err(|error| error.to_string())?;
+                            transaction.execute("INSERT OR IGNORE INTO query_embedding_usage(request_id,input_tokens,incomplete) VALUES(?1,?2,?3)", params![owner,result.usage.input_tokens as i64,!result.usage.reported]).map_err(|error| error.to_string())?;
                             if !result.usage.reported {
                                 transaction.execute("INSERT OR IGNORE INTO meta VALUES('embedding_usage_incomplete','1')", []).map_err(|error| error.to_string())?;
                             }
@@ -723,6 +727,7 @@ impl SearchEngine {
                                     params![key, owner],
                                 )
                                 .map_err(|error| error.to_string())?;
+                            state.db.execute("INSERT OR IGNORE INTO query_embedding_usage(request_id,input_tokens,incomplete) VALUES(?1,0,1)", [&owner]).map_err(|error| error.to_string())?;
                             state.db.execute("INSERT OR IGNORE INTO meta VALUES('embedding_usage_incomplete','1')", []).map_err(|error| error.to_string())?;
                             return Err(QueryFailure {
                                 message: error,

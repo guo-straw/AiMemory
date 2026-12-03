@@ -487,8 +487,8 @@ fn archive_snapshot(vault: &Vault, pipeline: &Pipeline) -> Value {
     })
 }
 
-struct CountedApi {
-    service: ServiceCredentials,
+pub(crate) struct CountedApi {
+    pub(crate) service: ServiceCredentials,
     address: SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
@@ -496,7 +496,7 @@ struct CountedApi {
 }
 
 impl CountedApi {
-    fn start(responses: Vec<(u16, Value)>) -> Self {
+    pub(crate) fn start(responses: Vec<(u16, Value)>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -557,7 +557,7 @@ impl CountedApi {
         }
     }
 
-    fn requests(&self) -> Vec<String> {
+    pub(crate) fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -568,4 +568,28 @@ impl Drop for CountedApi {
         TcpStream::connect(self.address).unwrap();
         self.thread.take().unwrap().join().unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "显式启用后以固定材料对比真实 API 的旧新归档提示"]
+async fn live_api_prompt_comparison() {
+    use crate::{code_context::CodeRepository, codex::CodexTurn, config::{ServiceKind, SettingsStore}, model_api::{ArchiveOp, ArchiveTopic}};
+    assert_eq!(std::env::var("KNOWTRACE_LIVE_API_COMPARISON").as_deref(), Ok("1"));
+    let settings = SettingsStore::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dev-data"), crate::codex::default_codex_directory()).unwrap();
+    let mut service = settings.credentials(ServiceKind::Chat).unwrap(); service.model = "gpt-6.1-terra".into();
+    let turn = CodexTurn { source_id:"comparison:1".into(),session_id:"comparison".into(),turn_id:"1".into(),completed_at:"2026-12-03T00:00:00Z".into(),cwd:"/fixture/front".into(),repository_remote:None,repository_name:"front".into(),user_text:"导出页卸载时清理计时器；前端还要支持 PNG 头像上传；后端导出文件保留七天。".into(),assistant_text:"已实现：导出页卸载时清理计时器；头像支持 PNG；后端导出文件保留七天。尚未发布。".into(),session_path:"/fixture/session".into(),submission_receipt:None,claim_receipts:Vec::new(),code_repositories:vec![CodeRepository{id:"front".into(),name:"front".into(),remote:"https://github.com/test/front".into(),root:"/fixture/front".into(),files:vec!["src/export.ts".into(),"src/avatar.ts".into()]},CodeRepository{id:"back".into(),name:"back".into(),remote:"https://github.com/test/back".into(),root:"/fixture/back".into(),files:vec!["src/export.ts".into()]}],produced_files:Default::default() };
+    let topics = [ArchiveTopic{id:"ARC-export".into(),title:"导出进度轮询".into(),summary:"每两秒查询，终态停止。".into(),repository_id:"front".into(),code_paths:vec!["src/export.ts".into()],can_update:true,forgotten:false}];
+    let baseline = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dev-data/0.3.0-acceptance/baseline-prompt.txt")).unwrap();
+    let mut reports = Vec::new();
+    for (version, prompt) in [("baseline", baseline.as_str()), ("optimized", crate::model_api::EXTRACTION_PROMPT)] {
+        let result = crate::model_api::chat_extract_with_prompt(&service, &turn, &topics, prompt).await.unwrap();
+        let update = result.memories.iter().any(|memory| memory.op == Some(ArchiveOp::Update) && memory.target_id.as_deref() == Some("ARC-export"));
+        let front = result.memories.iter().any(|memory| memory.op == Some(ArchiveOp::Create) && memory.repository_id.as_deref() == Some("front"));
+        let back = result.memories.iter().any(|memory| memory.op == Some(ArchiveOp::Create) && memory.repository_id.as_deref() == Some("back"));
+        reports.push(json!({"version":version,"usage":result.usage,"update":update,"frontCreate":front,"backCreate":back,"memories":result.memories}));
+    }
+    let report = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dev-data/0.3.0-acceptance/api-prompt-comparison.json");
+    fs::create_dir_all(report.parent().unwrap()).unwrap(); fs::write(&report, serde_json::to_vec_pretty(&reports).unwrap()).unwrap();
+    for row in &reports { println!("{} input={} output={} update={} front={} back={}",row["version"],row["usage"]["inputTokens"],row["usage"]["outputTokens"],row["update"],row["frontCreate"],row["backCreate"]); }
+    assert!(reports.iter().all(|row| row["update"] == true && row["frontCreate"] == true && row["backCreate"] == true), "质量对照未通过，请检查脱敏报告");
 }

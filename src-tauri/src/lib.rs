@@ -1,6 +1,7 @@
 mod archive;
 pub mod code_context;
 pub mod codex;
+mod codex_cli;
 pub mod config;
 mod git;
 pub mod harness;
@@ -13,8 +14,10 @@ mod memory_markdown;
 pub mod model_api;
 pub mod pipeline;
 pub mod search;
+mod rules;
 pub mod storage;
 pub mod theme;
+mod topics;
 pub mod transfer;
 #[cfg(test)]
 mod transfer_flow_tests;
@@ -86,6 +89,25 @@ impl AppState {
 }
 
 #[tauri::command]
+fn codex_cli_scan() -> Vec<codex_cli::CliInfo> { codex_cli::scan() }
+#[tauri::command]
+fn codex_cli_inspect(path: String) -> Result<codex_cli::CliInfo, String> { codex_cli::inspect(&path) }
+#[tauri::command]
+async fn codex_cli_models(path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || codex_cli::models(&path)).await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn codex_cli_test(path: String, model: String, state: State<'_, AppState>) -> Result<String, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || codex_cli::test(&path, &model)).await.map_err(|e| e.to_string())?;
+    if let Some(root) = state.workspace_root()? { state.with_workspace(&root, |_, pipeline| pipeline.record_test_usage("cli", result.usage.as_ref()))?; }
+    if result.success { Ok(result.message) } else { Err(result.message) }
+}
+#[tauri::command]
+fn write_mcp_rules(client: String, scope: String, project_path: String) -> Result<rules::RuleResult, String> { rules::write(&client, &scope, &project_path) }
+#[tauri::command]
+fn check_mcp_rules(client: String, scope: String, project_path: String) -> Result<rules::RuleResult, String> { rules::check(&client, &scope, &project_path) }
+
+#[tauri::command]
 async fn workspace_open(
     path: Option<String>,
     state: State<'_, AppState>,
@@ -133,15 +155,14 @@ async fn repository_add(
 }
 
 #[tauri::command]
-async fn repository_rename(
+async fn repository_update(
     id: String,
-    name: String,
+    input: RepositoryInput,
     state: State<'_, AppState>,
-) -> Result<Workspace, String> {
+) -> Result<Repository, String> {
     let mut vault = state.vault.lock().map_err(|e| e.to_string())?;
     let vault = vault.as_mut().ok_or("请先打开记忆库")?;
-    vault.rename_repository(&id, &name)?;
-    vault.workspace()
+    vault.update_repository(&id, input)
 }
 
 #[tauri::command]
@@ -463,6 +484,13 @@ fn apply_settings_change(state: &AppState, change: SettingsChange) -> Result<Set
     };
     if let Some(root) = state.workspace_root()? {
         state.with_workspace(&root, |vault, pipeline| {
+            let known = vault.workspace()?.repositories;
+            for folder in &config.repository_roots {
+                if known.iter().any(|repository| repository.id == folder.id && repository.basis == "folder") {
+                    vault.ensure_folder_repository(&folder.id, &folder.path)?;
+                }
+            }
+            archive::assign_waiting_folders(pipeline, &config)?;
             pipeline.sync_embeddings(
                 vault,
                 &archive::embedding_key(&config.embedding),
@@ -647,7 +675,10 @@ async fn api_test(
             .map_err(|e| e.to_string())?
             .test_credentials(service, input)?
     };
-    model_api::test_connection(&credentials, service).await
+    let result = model_api::test_connection(&credentials, service).await;
+    let usage = result.as_ref().ok().map(|result| model_api::ApiUsage { input_tokens: result.input_tokens, output_tokens: result.output_tokens, reported: result.usage_reported });
+    if let Some(root) = state.workspace_root()? { state.with_workspace(&root, |_, pipeline| pipeline.record_test_usage("api", usage.as_ref()))?; }
+    result
 }
 
 #[tauri::command]
@@ -662,7 +693,7 @@ async fn api_models(
         .lock()
         .map_err(|e| e.to_string())?
         .models_credentials(service, &base_url, api_key)?;
-    model_api::list_models(&credentials).await
+    model_api::list_models(&credentials, service).await
 }
 
 #[tauri::command]
@@ -823,6 +854,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            codex_cli_scan, codex_cli_inspect, codex_cli_models, codex_cli_test, write_mcp_rules, check_mcp_rules,
+            topics::topic_list, topics::topic_read, topics::topic_save, topics::topic_member_read, topics::topic_task_prepare, topics::topic_task_list, topics::topic_task_claim, topics::topic_task_submit, topics::topic_task_apply, topics::topic_context, topics::topic_draft_list, topics::topic_draft_apply,
             usage::usage_scan,
             usage::usage_overview,
             usage::usage_sessions,
@@ -840,7 +873,7 @@ pub fn run() {
             workspace_migrate,
             workspace_refresh,
             repository_add,
-            repository_rename,
+            repository_update,
             repository_delete,
             memory_search,
             memory_graph,

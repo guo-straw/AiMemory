@@ -24,6 +24,10 @@ pub struct CodexTurn {
     pub assistant_text: String,
     pub session_path: String,
     #[serde(default)]
+    pub submission_receipt: Option<String>,
+    #[serde(default)]
+    pub claim_receipts: Vec<String>,
+    #[serde(default)]
     pub code_repositories: Vec<crate::code_context::CodeRepository>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub produced_files: BTreeSet<PathBuf>,
@@ -94,6 +98,16 @@ struct PendingTurn {
     user_event_text: Option<String>,
     final_text: Option<String>,
     #[serde(default)]
+    submission_receipt: Option<String>,
+    #[serde(default)]
+    submission_call: Option<String>,
+    #[serde(default)]
+    submission_count: usize,
+    #[serde(default)]
+    claim_calls: Vec<String>,
+    #[serde(default)]
+    claim_receipts: Vec<String>,
+    #[serde(default)]
     code_paths: BTreeSet<PathBuf>,
     #[serde(default)]
     produced_files: BTreeSet<PathBuf>,
@@ -102,6 +116,7 @@ struct PendingTurn {
 pub struct RolloutBatch {
     pub cursor: RolloutCursor,
     pub turns: Vec<CodexTurn>,
+    pub ended_claims: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -175,6 +190,7 @@ pub fn read_rollout(
         return Ok(RolloutBatch {
             cursor: snapshot_rollout(path)?,
             turns: Vec::new(),
+            ended_claims: Vec::new(),
             warnings: vec![format!("Codex 记录已重写，已重新定位 {}", path.display())],
         });
     }
@@ -188,6 +204,7 @@ pub fn read_rollout(
         return Ok(RolloutBatch {
             cursor,
             turns: Vec::new(),
+            ended_claims: Vec::new(),
             warnings: Vec::new(),
         });
     }
@@ -204,6 +221,7 @@ fn read_range(
     let mut batch = RolloutBatch {
         cursor: previous.clone(),
         turns: Vec::new(),
+        ended_claims: Vec::new(),
         warnings: Vec::new(),
     };
     file.seek(SeekFrom::Start(previous.offset))
@@ -233,6 +251,12 @@ fn read_range(
                 continue;
             }
         };
+        let payload = &event["payload"];
+        if event["type"] == "event_msg" && matches!(payload["type"].as_str(), Some("turn_aborted" | "task_complete")) {
+            if let Some(active) = batch.cursor.active.as_ref().filter(|active| payload["turn_id"].as_str().is_none_or(|id| id == active.id)) {
+                batch.ended_claims.extend(active.claim_receipts.iter().cloned());
+            }
+        }
         if let Some(turn) = process_event(&mut batch.cursor, &event, path, enabled_at) {
             batch.turns.push(turn);
         }
@@ -280,6 +304,11 @@ fn process_event(
                     user_messages: Vec::new(),
                     user_event_text: None,
                     final_text: None,
+                    submission_receipt: None,
+                    submission_call: None,
+                    submission_count: 0,
+                    claim_calls: Vec::new(),
+                    claim_receipts: Vec::new(),
                     code_paths: BTreeSet::new(),
                     produced_files: BTreeSet::new(),
                 });
@@ -294,6 +323,22 @@ fn process_event(
             "user_message" => {
                 if let Some(active) = cursor.active.as_mut() {
                     active.user_event_text = payload["message"].as_str().map(str::to_string);
+                }
+            }
+            "item_completed" => {
+                let item = &payload["item"];
+                if item["type"] == "McpToolCall" && matches!(item["server"].as_str(), Some("knowtrace" | "aimemory")) && item["tool"] == "claim_memory_task" && item["status"] == "completed" {
+                    if let Some(active) = cursor.active.as_mut() { active.claim_receipts.extend(claim_receipts(&item["result"])); }
+                }
+                if item["type"] == "McpToolCall"
+                    && matches!(item["server"].as_str(), Some("knowtrace" | "aimemory"))
+                    && item["tool"] == "submit_memory"
+                {
+                    if let Some(active) = cursor.active.as_mut() {
+                        active.submission_receipt = Some(if item["status"] == "completed" {
+                            submission_receipt(&item["result"]).unwrap_or_default()
+                        } else { String::new() });
+                    }
                 }
             }
             "task_complete" => {
@@ -356,6 +401,8 @@ fn process_event(
                     user_text,
                     assistant_text,
                     session_path: path.display().to_string(),
+                    submission_receipt: active.submission_receipt,
+                    claim_receipts: active.claim_receipts,
                     code_repositories,
                     produced_files: active.produced_files,
                 });
@@ -370,6 +417,20 @@ fn process_event(
                 }
             }
         }
+    } else if event_type == "response_item" && matches!(payload["type"].as_str(), Some("custom_tool_call_output" | "function_call_output")) {
+        let active = cursor.active.as_mut()?;
+        if let Some(call_id) = payload["call_id"].as_str() {
+            if active.claim_calls.iter().any(|id| id == call_id) {
+                active.claim_receipts.extend(claim_receipts(&payload["output"]));
+                active.claim_calls.retain(|id| id != call_id);
+            }
+        }
+        if active.submission_call.as_deref() == payload["call_id"].as_str() && active.submission_call.is_some() {
+            let mut receipts = submission_receipts(&payload["output"]);
+            receipts.dedup();
+            active.submission_receipt = Some(if receipts.len() >= active.submission_count { receipts.last().cloned().unwrap_or_default() } else { String::new() });
+            active.submission_call = None;
+        }
     } else if event_type == "response_item"
         && matches!(
             payload["type"].as_str(),
@@ -377,6 +438,19 @@ fn process_event(
         )
     {
         let active = cursor.active.as_mut()?;
+        let name = payload["name"].as_str().unwrap_or_default();
+        let input = payload["input"].as_str().unwrap_or_default();
+        let count = if name == "exec" {
+            input.matches("mcp__knowtrace__submit_memory").count() + input.matches("mcp__aimemory__submit_memory").count()
+        } else { usize::from(name.ends_with("__submit_memory") || name == "submit_memory") };
+        if (name == "exec" && (input.contains("mcp__knowtrace__claim_memory_task") || input.contains("mcp__aimemory__claim_memory_task"))) || name.ends_with("__claim_memory_task") || name == "claim_memory_task" {
+            if let Some(id) = payload["call_id"].as_str() { active.claim_calls.push(id.to_owned()); }
+        }
+        if count > 0 {
+            active.submission_call = payload["call_id"].as_str().map(str::to_owned);
+            active.submission_count = count;
+            active.submission_receipt = Some(String::new());
+        }
         let input = payload["arguments"]
             .as_str()
             .or_else(|| payload["input"].as_str())
@@ -404,6 +478,40 @@ fn process_event(
         }
     }
     None
+}
+
+pub(crate) fn submission_receipt(value: &Value) -> Option<String> {
+    submission_receipts(value).pop()
+}
+
+fn submission_receipts(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(object) => {
+            if let Some(receipt) = object.get("receipt").and_then(Value::as_str) { return vec![receipt.to_owned()]; }
+            object.values().flat_map(submission_receipts).collect()
+        }
+        Value::Array(values) => values.iter().flat_map(submission_receipts).collect(),
+        Value::String(text) => {
+            if let Ok(value) = serde_json::from_str::<Value>(text) { return submission_receipts(&value); }
+            text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).flat_map(|value| submission_receipts(&value)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn claim_receipts(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(object) => {
+            if let Some(receipt) = object.get("claimReceipt").and_then(Value::as_str) { return vec![receipt.to_owned()]; }
+            object.values().flat_map(claim_receipts).collect()
+        }
+        Value::Array(values) => values.iter().flat_map(claim_receipts).collect(),
+        Value::String(text) => {
+            if let Ok(value) = serde_json::from_str::<Value>(text) { return claim_receipts(&value); }
+            text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).flat_map(|value| claim_receipts(&value)).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn set_session(cursor: &mut RolloutCursor, event: &Value) {

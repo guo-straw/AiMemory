@@ -101,7 +101,7 @@ async fn http_clients_use_real_tools_and_follow_the_current_vault() {
             .iter()
             .map(|tool| tool.name.as_ref())
             .collect::<Vec<_>>(),
-        ["search_memories", "list_memory_sections", "read_memory"]
+        ["submit_memory", "propose_topic", "claim_memory_task", "submit_memory_task", "search_memories", "list_memory_sections", "read_memory"]
     );
     for (root, memory_id, expected) in [
         (&first, &id, "第一份记忆库"),

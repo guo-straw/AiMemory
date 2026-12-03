@@ -63,6 +63,8 @@ async fn real_chat_extraction() {
         repository_name: "frontend-web".into(),
         user_text: "技术决定：导出进度每两秒轮询一次，任务进入终态后停止。".into(),
         assistant_text: "已确认，离开导出页时清理轮询计时器。".into(),
+        submission_receipt: None,
+        claim_receipts: Vec::new(),
         session_path: "/example/session.jsonl".into(),
         code_repositories: Vec::new(),
         produced_files: Default::default(),
@@ -89,4 +91,13 @@ async fn real_chat_extraction() {
         extraction.memories[0].target_id.as_deref(),
         Some("ARC-export")
     );
+}
+
+#[tokio::test]
+#[ignore = "显式启用后读取在线模型目录"]
+async fn real_chat_catalog() {
+    let service = credentials();
+    let models = model_api::list_models(&service, ServiceKind::Chat).await.unwrap();
+    println!("model={} listed={} count={}", service.model, models.contains(&service.model), models.len());
+    assert!(models.contains(&service.model));
 }

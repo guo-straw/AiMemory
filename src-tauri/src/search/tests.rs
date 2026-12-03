@@ -103,6 +103,13 @@ async fn duplicate_groups_preserve_ids_repository_scope_paging_and_cached_querie
     assert!(cached.query_vector_cached);
     assert_eq!(cached.remote_requests, 0);
     assert!(cached.fallback_reason.is_none());
+    let db = Connection::open(root.path().join(".aimemory/pipeline.sqlite")).unwrap();
+    let count: i64 = db
+        .query_row("SELECT COUNT(*) FROM query_embedding_usage", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 1);
     requests.recv().unwrap();
     assert!(requests.try_recv().is_err());
 }
@@ -163,6 +170,8 @@ async fn keyword_history_keeps_current_summary_and_remote_failure_falls_back_onc
         })
         .unwrap();
     assert_eq!(attempted, 1);
+    let usage: (i64, i64, i64) = db.query_row("SELECT COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(MAX(incomplete),0) FROM query_embedding_usage", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    assert_eq!(usage, (1, 0, 1));
 }
 
 #[tokio::test]

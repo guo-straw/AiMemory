@@ -25,6 +25,10 @@ pub struct PortableRepository {
     pub id: String,
     pub name: String,
     pub remote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
