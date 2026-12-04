@@ -9,7 +9,7 @@ on:
       releaseTag:
         description: Release tag matching the project version
         required: true
-        default: v0.3.0
+        default: v0.3.1
         type: string
 
 permissions:
@@ -121,17 +121,17 @@ jobs:
           assert.equal(installers.length, 1, 'Expected one installer for this target');
           for (const path of installers) copyFileSync(path, join('release-assets', basename(path)));
           JS
-      - name: Verify Windows in-place upgrade from v0.2.9
+      - name: Verify Windows in-place upgrade from v0.3.0
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 5
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          $baseline = Join-Path $env:RUNNER_TEMP 'KnowTrace_0.2.9_x64-setup.exe'
-          Invoke-WebRequest 'https://github.com/guo-straw/KnowTrace/releases/download/v0.2.9/KnowTrace_0.2.9_x64-setup.exe' -OutFile $baseline
-          if ((Get-FileHash $baseline).Hash -ne 'f32d7684142737c5c6503e88a8c7bd9db3424e0bf0d3cd81a94aa299e0f2a864') {
-            throw 'Unexpected v0.2.9 installer checksum'
+          $baseline = Join-Path $env:RUNNER_TEMP 'KnowTrace_0.3.0_x64-setup.exe'
+          Invoke-WebRequest 'https://github.com/guo-straw/KnowTrace/releases/download/v0.3.0/KnowTrace_0.3.0_x64-setup.exe' -OutFile $baseline
+          if ((Get-FileHash $baseline).Hash -ne 'c9072e4ff76ace737c449ffafc51881793e409fee5975a16977a67b888d5afd5') {
+            throw 'Unexpected v0.3.0 installer checksum'
           }
 
           function Invoke-KnowTraceSetup($installer, $options) {
@@ -142,7 +142,7 @@ jobs:
           $location = Join-Path $env:RUNNER_TEMP 'KnowTrace upgrade check'
           Invoke-KnowTraceSetup $baseline "/S /D=$location"
           $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\KnowTrace'
-          if ((Get-ItemProperty $registration).DisplayVersion -ne '0.2.9') { throw 'Baseline install did not complete' }
+          if ((Get-ItemProperty $registration).DisplayVersion -ne '0.3.0') { throw 'Baseline install did not complete' }
 
           $data = Join-Path $env:APPDATA 'app.aimemory.desktop'
           New-Item -ItemType Directory -Force -Path $data | Out-Null
@@ -184,12 +184,12 @@ jobs:
           cat > release-notes.md <<'NOTES'
           ## 本次更新
 
-          - 助手可通过 MCP 提交本轮记忆；成功轮次结束并校验通过后直接采用，缺失或无效时由配置的聊天 API 或独立 Codex CLI 补归档，CLI 失败时可由 API 兜底。
-          - 在线向量由独立队列生成并支持重试，查询向量可复用缓存；向量服务不可用时回退本地关键词检索。
-          - 新增 Git 仓库与项目文件夹两种归属模式，未匹配的轮次可待关联；支持编辑项目名称及 Git 远程地址。
-          - 新增主题工作台、助手主题草稿与整理任务，支持追踪来源变化和按需读取依据。
-          - 模型服务新增 AiHubMix 和独立 Codex CLI 选项；Codex 与 DeepSeek Harness 支持一键写入 MCP 规则。
-          - 归档用量按助手、CLI、聊天 API、记忆向量、查询向量与模型测试分项展示，并优化 Windows 路径与记忆星图显示。
+          - 在记忆整理中批量创建或刷新主题任务、采用已核对的更新和草稿。逐项显示冲突原因。
+          - 同仓库的同一事项可由不同助手或会话续写。详情按轮次显示客户端图标、时间和原文依据，人工确认的结论变更保留为待采用建议。
+          - MCP 接入页支持预览并合并 Codex、MiniMax Code 和 Antigravity 的配置，默认项目级。Gemini 桌面客户端在 macOS 可通过本地 MCP 启动命令连接。
+          - 聊天模型新增 MiniMax API，以及 MiniMax Code、Gemini CLI 和 Antigravity CLI 后端。CLI 失败时可由已配置的聊天 API 补归档。
+          - 设置内统一管理助手接入、规则与自动归档。会话用量新增 MiniMax Code、Gemini CLI 和 Antigravity 来源，Codex 与 Antigravity 可按 CLI 或客户端筛选。
+          - 优化设置和记忆工作台布局。API 和 CLI 共用聊天模型区布局，模型选择改用浮层，托盘驻留移至通用设置。
 
           ## 安装与升级
 

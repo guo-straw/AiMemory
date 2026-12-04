@@ -9,11 +9,21 @@ use tokio_util::sync::CancellationToken;
 
 const ADDRESS: &str = "127.0.0.1:37241";
 
+fn configured_address() -> String {
+    if cfg!(debug_assertions) {
+        if let Some(port) = std::env::var("KNOWTRACE_DEV_MCP_PORT").ok()
+            .and_then(|value| value.parse::<u16>().ok()).filter(|port| *port != 0) {
+            return SocketAddr::from(([127, 0, 0, 1], port)).to_string();
+        }
+    }
+    ADDRESS.into()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpStatus {
     running: bool,
-    url: String,
+    pub(crate) url: String,
     error: Option<String>,
 }
 
@@ -72,14 +82,14 @@ impl LocalHttpServer {
                 self.running
                     .as_ref()
                     .map(|server| server.address.to_string())
-                    .unwrap_or_else(|| ADDRESS.into())
+                    .unwrap_or_else(configured_address)
             ),
             error: self.error.clone(),
         })
     }
 
     pub async fn start(&mut self, options: Options) -> Result<HttpStatus, String> {
-        self.start_at(ADDRESS, options).await
+        self.start_at(&configured_address(), options).await
     }
 
     async fn start_at(&mut self, address: &str, options: Options) -> Result<HttpStatus, String> {

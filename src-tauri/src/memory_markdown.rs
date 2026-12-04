@@ -156,6 +156,8 @@ pub(crate) fn remove_suggestion(markdown: &str, source_id: &str) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceSource {
     pub source_id: String,
+    pub client: Option<String>,
+    pub completed_at: Option<String>,
     pub session_id: String,
     pub turn_id: String,
     pub message_role: Option<String>,
@@ -181,6 +183,8 @@ pub(crate) fn evidence_sources(
         .map(|(index, source)| {
             let mut result = EvidenceSource {
                 source_id: source.source_id.clone(),
+                client: Some(source.client().into()),
+                completed_at: source.completed_at.clone(),
                 session_id: source.session_id.clone(),
                 turn_id: source.turn_id.clone(),
                 message_role: source.message_role.clone(),

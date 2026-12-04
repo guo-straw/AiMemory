@@ -40,6 +40,7 @@ function element(tag, text = '') {
     addEventListener(name, handler) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), handler]); },
     removeEventListener(name, handler) { this.listeners.set(name, (this.listeners.get(name) ?? []).filter(item => item !== handler)); },
     dispatch(name) { for (const handler of this.listeners.get(name) ?? []) handler({ target: this }); },
+    focus() { globalThis.document.activeElement = this; },
     showModal() { this.props.open = true; },
   };
 }
@@ -143,7 +144,10 @@ const byClass = (root, name) => [...nodes(root)].find(node => String(node.props.
 function clickNode(node) { assert.ok(node, 'click target exists'); node.props.onClick({ target: node, currentTarget: node, preventDefault() {}, stopPropagation() {} }); }
 function click(root, label) { clickNode([...nodes(root)].find(node => node.tag === 'button' && text(node).trim() === label)); }
 async function settle() { await nextTick(); await new Promise(setImmediate); await nextTick(); }
-function check(root, id, checked) { const node = byId(root, id); assert.ok(node, id); node.checked = checked; node.dispatch('change'); }
+function check(root, id, checked) {
+  const node = byId(root, id); assert.ok(node, id); node.checked = checked;
+  node.dispatch('change'); node.props.onChange?.({ target: node });
+}
 function* vnodes(vnode) {
   if (!vnode || typeof vnode !== 'object') return;
   yield vnode;
@@ -199,9 +203,13 @@ try {
   });
   await settle();
   assert.equal(text(byId(windows.root, 'workspace-path')), String.raw`D:\KnowTrace\data`);
+  clickNode(byId(windows.root, 'settings-tab-mcp')); await settle();
+  clickNode(byId(windows.root, 'mcp-details-codex')); await settle();
   assert.equal(text(byId(windows.root, 'codex-directory')), String.raw`C:\Users\test-user\.codex`);
+  clickNode(byId(windows.root, 'mcp-close-detail')); await settle();
+  clickNode(byId(windows.root, 'mcp-details-harness')); await settle();
   assert.equal(text(byId(windows.root, 'harness-directory')), String.raw`\\nas\harness`);
-  clickNode(byId(windows.root, 'settings-tab-archive')); await settle();
+  clickNode(byId(windows.root, 'mcp-close-detail')); await settle();
   clickNode(byId(windows.root, 'save-settings')); await settle();
   assert.equal(windowsSaves.at(-1).codexDirectory, windowsCodex, 'display formatting must not rewrite saved filesystem paths');
   assert.equal(windowsSaves.at(-1).harnessDirectory, windowsHarness);
@@ -213,24 +221,41 @@ try {
   const settings = mount(SettingsPanel, { settings: legacySettings, workspace: { root: '/vault', repositories: [], warnings: [] }, saving: false, loading: false, onSave: input => saves.push(input) });
   await settle();
   const saveButton = byId(settings.root, 'save-settings');
-  for (const tab of ['general', 'models', 'library', 'archive', 'mcp', 'theme', 'transfer', 'update']) {
+  assert.equal(byId(settings.root, 'settings-tab-archive'), undefined);
+  for (const tab of ['general', 'models', 'library', 'mcp', 'theme', 'transfer', 'update']) {
     clickNode(byId(settings.root, 'settings-tab-' + tab)); await settle();
     assert.equal(byId(settings.root, 'save-settings'), saveButton, 'switching settings must retain the save slot');
-    const hidden = !['models', 'archive'].includes(tab);
+    const hidden = !['models', 'mcp'].includes(tab);
     assert.equal(saveButton.props['aria-hidden'], hidden);
     assert.equal(!!saveButton.props.disabled, hidden, 'a reserved hidden action must not be interactive');
   }
-  clickNode(byId(settings.root, 'settings-tab-archive')); await settle();
+  clickNode(byId(settings.root, 'settings-tab-general')); await settle();
+  check(settings.root, 'run-in-background', true); await settle();
+  const generalSave = byId(settings.root, 'save-settings');
+  assert.equal(generalSave.props['aria-hidden'], false, 'tray changes show the save button on General');
+  assert.equal(generalSave.props.disabled, false, 'General must allow saving a tray change');
+  clickNode(generalSave); await settle();
+  assert.equal(saves.at(-1).runInBackground, true);
+  settings.vnode.component.exposed.reset(); await settle();
+  clickNode(byId(settings.root, 'settings-tab-mcp')); await settle();
+  assert.equal(byId(settings.root, 'run-in-background'), undefined);
+  assert.equal(byId(settings.root, 'archive-settings'), undefined);
   assert.doesNotMatch(text(settings.root), /选择需要自动归档的来源，下面的总开关同时控制所选来源。/);
-  assert.equal(byId(settings.root, 'archive-source-codex').checked, true);
+  for (const [row, sources] of Object.entries({ codex: ['codex-cli', 'codex-app'], harness: ['harness'], minimax: ['minimax'], antigravity: ['antigravity-cli', 'antigravity-app'], 'gemini-app': ['gemini', 'gemini-app'] })) {
+    const client = byId(settings.root, `mcp-client-${row}`);
+    for (const source of sources) assert.ok(byId(client, `archive-source-${source}`));
+  }
+  assert.equal(byId(settings.root, 'archive-source-codex-cli').checked, true);
+  assert.equal(byId(settings.root, 'archive-source-codex-app').checked, true);
+  assert.equal(byId(settings.root, 'archive-source-gemini-app').props.disabled, '');
   assert.equal(byId(settings.root, 'archive-source-harness').checked, false);
   assert.equal(settings.vnode.component.exposed.dirty.value, false);
-  const harnessDirectory = [...nodes(settings.root)].find(node => String(node.props.class).includes('settings-directory') && text(node).includes('DeepSeek Harness 数据目录'));
-  clickNode([...nodes(harnessDirectory)].find(node => node.tag === 'button')); await settle();
+  clickNode(byId(settings.root, 'mcp-details-harness')); await settle();
+  clickNode(byId(settings.root, 'choose-harness-directory')); await settle();
   assert.match(lastCall('plugin:dialog|open').args.options.title, /DeepSeek Harness/);
   assert.equal(lastCall('plugin:dialog|open').args.options.directory, true);
   assert.match(text(byId(settings.root, 'harness-directory')), /chosen[/]harness/);
-  assert.equal(text(byId(settings.root, 'codex-directory')), '/old/codex');
+  clickNode(byId(settings.root, 'mcp-close-detail')); await settle();
   check(settings.root, 'archive-source-harness', true); check(settings.root, 'archive-enabled', false); await settle();
   clickNode(byId(settings.root, 'save-settings')); await settle();
   assert.deepEqual(saves.at(-1).archiveSources, ['codex', 'harness']);
@@ -238,14 +263,19 @@ try {
   assert.equal(saves.at(-1).codexDirectory, '/old/codex');
   assert.equal(saves.at(-1).archiveEnabled, false);
   assert.equal(legacySettings.archiveSources, undefined, 'the draft must not mutate incoming settings');
-  check(settings.root, 'archive-source-codex', false); await settle(); clickNode(byId(settings.root, 'save-settings'));
+  check(settings.root, 'archive-source-codex-cli', false); await settle(); clickNode(byId(settings.root, 'save-settings'));
+  assert.ok(saves.at(-1).archiveSources.includes('codex-app'));
+  assert.ok(!saves.at(-1).archiveSources.includes('codex-cli'));
+  check(settings.root, 'archive-source-codex-app', false); await settle(); clickNode(byId(settings.root, 'save-settings'));
   assert.deepEqual(saves.at(-1).archiveSources, ['harness']);
   check(settings.root, 'archive-source-harness', false); await settle(); clickNode(byId(settings.root, 'save-settings'));
   assert.deepEqual(saves.at(-1).archiveSources, [], 'an explicit empty selection is not an old-settings default');
-  nextDirectory = null; clickNode([...nodes(harnessDirectory)].find(node => node.tag === 'button')); await settle();
+  clickNode(byId(settings.root, 'mcp-details-harness')); await settle();
+  nextDirectory = null; clickNode(byId(settings.root, 'choose-harness-directory')); await settle();
   assert.equal(text(byId(settings.root, 'harness-directory')), '/chosen/harness');
+  clickNode(byId(settings.root, 'mcp-close-detail')); await settle();
   settings.vnode.component.exposed.reset(); await settle();
-  assert.equal(byId(settings.root, 'archive-source-codex').checked, true);
+  assert.equal(byId(settings.root, 'archive-source-codex-cli').checked, true);
   assert.equal(byId(settings.root, 'archive-source-harness').checked, false);
   assert.equal(settings.vnode.component.exposed.dirty.value, false);
   await api.chooseCodexDirectory(); assert.match(lastCall('plugin:dialog|open').args.options.title, /Codex/);
@@ -321,7 +351,11 @@ try {
   assert.match(harnessScope, /原生会话的模型步骤用量，包含失败与重试，排除继承消费/);
   assert.match(harnessScope, /不包含压缩、标题等辅助请求/);
   assert.match(harnessScope, /不等同服务商账单/);
-  assert.match(text(body), /与自动归档的来源选择独立/); closeDrawer(); await settle();
+  assert.match(text(body), /与自动归档的来源选项独立/);
+  for (const source of ['MiniMax Code', 'Gemini CLI', 'Antigravity CLI', 'Antigravity 客户端']) {
+    assert.ok(text(body).includes(`${source} 会话日志`));
+  }
+  closeDrawer(); await settle();
   clickNode(byClass(panel.root, 'usage-issue-link')); await settle();
   assert.equal(lastCall('usage_issues').args.client, 'harness'); assert.match(text(body), /DeepSeek Harness · 缺少用量依据/);
   closeDrawer(); await settle();

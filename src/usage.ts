@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
-import type { ClientSource } from './types';
+import type { ArchiveSource, ClientSource } from './types';
 
 export interface UsageTokens { input: number; cached: number | null; cacheWrite: number; output: number; reasoning: number | null }
 export interface UsageSummary {
@@ -20,7 +20,7 @@ export interface UsageQuota {
 export interface UsageOverview {
   summary: UsageSummary; models: UsageGroup[]; projects: UsageGroup[]; roles: string[]; availableModels: string[]; availableProjects: string[];
   trend: Array<{ label: string; start: number; summary: UsageSummary; models: UsageGroup[] }>;
-  quota: UsageQuota | null; issueCount: number; status: UsageStatus; preferences: UsagePreferences; directory: string; directories: Record<ClientSource, string>;
+  quota: UsageQuota | null; issueCount: number; status: UsageStatus; preferences: UsagePreferences; directory: string; directories: Partial<Record<ClientSource, string>>;
 }
 export interface UsageSession {
   client: ClientSource; id: string; title: string; parentId: string | null; role: string; model: string; project: string; firstAt: number; lastAt: number; summary: UsageSummary;
@@ -52,7 +52,13 @@ export async function usageExport(filters: UsageFilters) {
   return !!path;
 }
 
-export const clientLabel = (client: ClientSource = 'codex') => client === 'harness' ? 'DeepSeek Harness' : 'Codex';
+const clientLabels = {
+  codex: 'Codex', harness: 'DeepSeek Harness', minimax: 'MiniMax Code', gemini: 'Gemini CLI',
+  'codex-cli': 'Codex CLI', 'codex-app': 'Codex 客户端',
+  'antigravity-cli': 'Antigravity CLI', 'antigravity-app': 'Antigravity 客户端',
+} satisfies Record<ClientSource, string>;
+export const clientSources = Object.keys(clientLabels) as ClientSource[];
+export const clientLabel = (client: ArchiveSource = 'codex') => clientLabels[client];
 export const totalTokens = (s: UsageSummary) => s.input + s.output;
 export const cacheRate = (s: UsageSummary) => s.cacheKnownInput ? `${(s.cached / s.cacheKnownInput * 100).toFixed(1)}%` : '—';
 export const number = (n: number) => n.toLocaleString('zh-CN');

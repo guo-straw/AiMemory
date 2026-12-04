@@ -17,6 +17,8 @@ pub(super) struct Cursor {
     pub model: String,
     pub provider: String,
     pub tier: String,
+    #[serde(default)]
+    pub codex_surface: Option<crate::codex::CodexSurface>,
     pub turn: String,
     #[serde(default)]
     continuation: bool,
@@ -118,6 +120,7 @@ impl Cursor {
                 .into();
                 self.cwd = text(payload, "cwd");
                 self.provider = text(payload, "model_provider");
+                self.codex_surface = Some(crate::codex::CodexSurface::from_metadata(payload));
             }
             return Ok(parsed);
         }
@@ -284,7 +287,7 @@ impl Cursor {
     ) -> UsageRecord {
         UsageRecord {
             id: format!("{}:{}:{}", source, self.thread, identity),
-            client: "codex".into(),
+            client: self.codex_surface.unwrap_or(crate::codex::CodexSurface::Unknown).source().into(),
             thread_id: self.thread.clone(),
             turn_id: event
                 .pointer("/payload/turn_id")

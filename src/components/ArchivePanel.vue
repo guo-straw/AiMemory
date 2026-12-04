@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { Activity, Archive, Clock3, GitBranch, RefreshCw } from 'lucide-vue-next';
-import type { ArchiveStatus, ArchiveTurn, ClientSource, MemorySummary } from '../types';
+import type { ArchiveStatus, ArchiveTurn, ArchiveSource, MemorySummary } from '../types';
 import { clientLabel } from '../usage';
 
 const props = defineProps<{
@@ -10,7 +10,7 @@ const props = defineProps<{
   readError: string;
   retrying: boolean;
   embedded?: boolean;
-  archiveSources?: ClientSource[];
+  archiveSources?: ArchiveSource[];
 }>();
 const emit = defineEmits<{ retry: []; settings: []; openMemory: [id: string] }>();
 

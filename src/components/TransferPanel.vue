@@ -195,7 +195,7 @@ defineExpose({ busy });
 .transfer-message { display: flex; align-items: flex-start; gap: 8px; }
 .transfer-message > svg { flex-shrink: 0; margin-top: 2px; }
 .transfer-path { color: var(--muted); font: 11px/1.7 Menlo, Consolas, monospace; margin-top: 5px; overflow-wrap: anywhere; }
-.transfer-layout { display: grid; grid-template-columns: minmax(420px, 1.2fr) minmax(280px, 1fr); align-items: start; gap: 36px; max-width: 1100px; }
+.transfer-layout { display: grid; grid-template-columns: var(--settings-grid-columns, minmax(0, 1.55fr) minmax(280px, 1fr)); align-items: start; gap: var(--settings-grid-gap, 28px); max-width: 1100px; }
 .transfer-packages { min-width: 0; }
 .package-section { display: flex; gap: 14px; padding-bottom: 24px; }
 .package-section + .package-section { border-top: 1px solid var(--line); padding-top: 24px; }

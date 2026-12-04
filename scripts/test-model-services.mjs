@@ -24,6 +24,13 @@ assert.ok(providerKeyGuides.aihubmix.consoleUrl && providerKeyGuides.aihubmix.do
 assert.equal(providerKeyGuides.custom.consoleUrl, null);
 assert.equal(providerKeyGuides.custom.docsUrl, null);
 
+const miniMax = createServiceDraft('chat', undefined, 'minimax');
+assert.equal(miniMax.baseUrl, 'https://api.minimax.cn/v1');
+assert.equal(miniMax.model, 'MiniMax-M3.1-Flash');
+const international = { baseUrl: 'https://api.minimax.io/v1/', model: miniMax.model, hasApiKey: true };
+assert.equal(createServiceDraft('chat', international).provider, 'minimax');
+assert.equal(serviceInput(miniMax, international).apiKey, '');
+
 const custom = createServiceDraft('embedding', { ...saved, baseUrl: 'http://localhost:1234/v1', model: 'local-embed' });
 assert.equal(custom.provider, 'custom');
 assert.equal(custom.model, 'local-embed');

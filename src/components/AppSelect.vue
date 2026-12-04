@@ -8,6 +8,7 @@ const props = withDefaults(defineProps<{
   options: Array<{ value: string; label: string }>;
   disabled?: boolean;
   matchTriggerWidth?: boolean;
+  placeholder?: string;
 }>(), { disabled: false });
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
 const attrs = useAttrs();
@@ -22,7 +23,7 @@ const menuHeight = ref(0);
 const menuStyle = ref<Record<string, string>>({});
 const uid = useId();
 const listId = `${uid}-options`;
-const selectedLabel = computed(() => props.options.find(option => option.value === props.modelValue)?.label ?? props.modelValue);
+const selectedLabel = computed(() => props.options.find(option => option.value === props.modelValue)?.label ?? (props.modelValue || props.placeholder || ''));
 const firstVisible = computed(() => Math.max(0, Math.floor(scrollTop.value / rowHeight) - 3));
 const visibleOptions = computed(() => props.options.slice(firstVisible.value, firstVisible.value + Math.ceil(menuHeight.value / rowHeight) + 6));
 const listTestId = computed(() => attrs['data-testid'] ? `${attrs['data-testid']}-options` : undefined);

@@ -163,7 +163,7 @@ async fn http_search_defaults_to_current_repository_five_summaries_and_reads_on_
             },
             codex_directory: root.path().join("codex").display().to_string(),
             harness_directory: root.path().join("harness").display().to_string(),
-            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
+            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), minimax_cli: Default::default(), gemini_cli: Default::default(), antigravity_cli: Default::default(), repository_mode: "git".into(), repository_roots: Vec::new(),
             archive_sources: vec!["codex".into()],
             archive_enabled: false,
             run_in_background: false,
@@ -342,7 +342,8 @@ async fn http_offline_groups_manual_conclusions_and_paged_source_evidence_share_
         })
         .unwrap();
     let source = |n: usize| ArchiveSource {
-        completed_at: None,
+        completed_at: Some("2026-12-01T10:00:00Z".into()),
+        client: (n == 2).then(|| "gemini".into()),
         source_id: format!("source-{n}"),
         session_id: format!("session-{n}"),
         turn_id: format!("turn-{n}"),
@@ -490,6 +491,8 @@ async fn http_offline_groups_manual_conclusions_and_paged_source_evidence_share_
         directory["structuredContent"]["sources"][0]["sourceId"],
         "source-2"
     );
+    assert_eq!(directory["structuredContent"]["sources"][0]["client"], "gemini");
+    assert_eq!(directory["structuredContent"]["sources"][0]["completedAt"], "2026-12-01T10:00:00Z");
     assert!(directory.to_string().find("离开页面").is_none());
     let quote = client
         .call(
@@ -498,6 +501,7 @@ async fn http_offline_groups_manual_conclusions_and_paged_source_evidence_share_
         )
         .await;
     assert_eq!(quote["structuredContent"]["markdown"], change.evidence);
+    assert_eq!(quote["structuredContent"]["evidence"]["client"], "gemini");
     assert_eq!(
         quote["structuredContent"]["evidence"]["sessionId"],
         "session-2"
@@ -590,7 +594,7 @@ async fn http_offline_groups_manual_conclusions_and_paged_source_evidence_share_
             },
             codex_directory: root.path().join("codex").display().to_string(),
             harness_directory: root.path().join("harness").display().to_string(),
-            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
+            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), minimax_cli: Default::default(), gemini_cli: Default::default(), antigravity_cli: Default::default(), repository_mode: "git".into(), repository_roots: Vec::new(),
             archive_sources: vec!["codex".into()],
             archive_enabled: false,
             run_in_background: false,
@@ -660,7 +664,7 @@ async fn submit_memory_receipt_survives_reopen_and_invalid_submission_queues_fal
     let submitted = client.call("submit_memory", json!({"cwd":project,"memories":[{"op":"create","title":"保存频率","kind":"决策","summary":"每两秒查询","details":"终态停止","evidence":"每两秒查询"}]})).await;
     assert_eq!(submitted["isError"], false);
     let receipt = submitted["structuredContent"]["receipt"].as_str().unwrap().to_string();
-    let mut turn = CodexTurn { source_id:"codex:s:1".into(), session_id:"s".into(), turn_id:"1".into(), completed_at:"2026-11-21T03:00:01Z".into(), cwd:project.display().to_string(), repository_remote:Some("https://github.com/example/project".into()), repository_name:"project".into(), user_text:"每两秒查询".into(), assistant_text:"终态停止".into(), session_path:project.join("rollout.jsonl").display().to_string(), submission_receipt:Some(receipt), claim_receipts:Vec::new(), code_repositories:Vec::new(), produced_files:Default::default() };
+    let mut turn = CodexTurn { source_id:"codex:s:1".into(), session_id:"s".into(), turn_id:"1".into(), completed_at:"2026-11-21T03:00:01Z".into(), cwd:project.display().to_string(), repository_remote:Some("https://github.com/example/project".into()), repository_name:"project".into(), user_text:"每两秒查询".into(), assistant_text:"终态停止".into(), session_path:project.join("rollout.jsonl").display().to_string(), codex_surface: None, submission_receipt:Some(receipt), claim_receipts:Vec::new(), code_repositories:Vec::new(), produced_files:Default::default() };
     let mut pipeline = Pipeline::open(&vault_path).unwrap();
     let ingest = |pipeline: &mut Pipeline, turn: &CodexTurn| pipeline.ingest(Path::new(&turn.session_path), &RolloutCursor::default(), std::slice::from_ref(turn)).unwrap();
     ingest(&mut pipeline, &turn);

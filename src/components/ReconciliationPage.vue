@@ -4,8 +4,9 @@ import { isTauri } from '@tauri-apps/api/core';
 import { ArrowLeft, ArrowRight, Check, RefreshCw, ShieldCheck, Sparkles } from 'lucide-vue-next';
 import {
   applyReconciliation, previewReconciliation,
-  topicList, topicTaskApply, topicTaskList, topicTaskPrepare, topicDraftList, topicDraftApply,
+  topicList, topicTaskApply, topicTaskList, topicTaskPrepare, topicDraftList, topicDraftApply, topicBatch,
 } from '../api';
+import type { TopicBatchAction } from '../api';
 import type { ReconcileCandidate, ReconcileSelection, Topic, TopicTask, TopicDraft } from '../types';
 
 const props = defineProps<{
@@ -16,6 +17,7 @@ const emit = defineEmits<{
   back: [];
   applied: [count: number];
   topicApplied: [topic: Topic];
+  batchChanged: [];
   openMemory: [id: string];
 }>();
 
@@ -31,6 +33,9 @@ const error = ref('');
 const activeTab = ref<'topics' | 'drafts' | 'legacy'>('topics');
 const selectedCandidateKey = ref<string | null>(null);
 const selectedTopicTaskKey = ref<string | null>(null);
+const selectedBatchKeys = ref(new Set<string>());
+const batchStatus = ref('');
+const batchErrors = ref<{ id: string; title: string; error: string }[]>([]);
 
 const topicsById = computed(() => new Map(topics.value.map(item => [item.id, item])));
 
@@ -73,17 +78,40 @@ const activeTopicItem = computed(() => {
   return topicQueue.value.find(item => item.key === selectedTopicTaskKey.value) ?? topicQueue.value[0];
 });
 
-const activeTaskConflict = computed(() => {
-  const item = activeTopicItem.value;
-  if (!item?.task) return false;
-  if (item.task.status === 'conflict') return true;
-  if (!item.topic) return true;
-  if (item.topic.revision !== item.task.topicRevision) return true;
-  if (item.topic.members.length !== item.task.members.length) return true;
-  return item.topic.members.some((m, idx) =>
-    m.memoryId !== item.task!.members[idx]?.memoryId || m.currentRevision !== item.task!.members[idx]?.currentRevision,
-  );
+function taskConflict({ task, topic }: TopicQueueItem): boolean {
+  return !!task && (task.status === 'conflict' || !topic || topic.revision !== task.topicRevision
+    || topic.members.length !== task.members.length || topic.members.some((member, index) =>
+      member.memoryId !== task.members[index].memoryId || member.currentRevision !== task.members[index].currentRevision));
+}
+
+const activeTaskConflict = computed(() => !!activeTopicItem.value && taskConflict(activeTopicItem.value));
+
+type BatchItem = { key: string; id: string; title: string; action: TopicBatchAction | 'copy' };
+
+const batchItems = computed<BatchItem[]>(() => {
+  if (activeTab.value === 'drafts') {
+    return pendingDrafts.value.map(draft => ({ key: draft.id, id: draft.id, title: draft.title, action: 'applyDraft' }));
+  }
+  if (activeTab.value !== 'topics') return [];
+  const items: BatchItem[] = [];
+  for (const item of topicQueue.value) {
+    if (!item.topic) continue;
+    const { id, title } = item.topic;
+    if (!item.task || taskConflict(item)) items.push({ key: item.key, id, title, action: 'prepare' });
+    else if (item.task.status === 'review') items.push({ key: item.key, id: item.task.id, title, action: 'applyTask' });
+    else if (item.task.status === 'waiting') items.push({ key: item.key, id: item.task.id, title, action: 'copy' });
+  }
+  return items;
 });
+
+const batchKeys = computed(() => new Set(batchItems.value.map(item => item.key)));
+const selectedBatchItems = computed(() => batchItems.value.filter(item => selectedBatchKeys.value.has(item.key)));
+const batchActions = computed(() => ([
+  { action: 'prepare', label: '创建或刷新整理任务' },
+  { action: 'copy', label: '复制助手任务' },
+  { action: 'applyTask', label: '采用主题更新' },
+  { action: 'applyDraft', label: '采用主题草稿' },
+] as const).map(item => ({ ...item, count: selectedBatchItems.value.filter(row => row.action === item.action).length })));
 
 const date = (value: string | null) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '未记录');
 
@@ -92,11 +120,7 @@ function taskStatusInfo(item: TopicQueueItem) {
   const status = item.task.status;
   if (status === 'conflict') return { label: '修订冲突需刷新', tone: 'amber' };
   if (status === 'review') {
-    const topic = item.topic;
-    const conflict = !topic || topic.revision !== item.task.topicRevision
-      || topic.members.length !== item.task.members.length
-      || topic.members.some((m, idx) => m.memoryId !== item.task!.members[idx]?.memoryId || m.currentRevision !== item.task!.members[idx]?.currentRevision);
-    return conflict ? { label: '修订冲突需刷新', tone: 'amber' } : { label: '待审阅', tone: 'blue' };
+    return taskConflict(item) ? { label: '修订冲突需刷新', tone: 'amber' } : { label: '待审阅', tone: 'blue' };
   }
   if (status === 'claimed') return { label: `处理中${item.task.claimant ? ` · ${item.task.claimant}` : ''}`, tone: 'blue' };
   if (status === 'applied') return { label: '已采用', tone: 'green' };
@@ -119,16 +143,57 @@ async function preview() {
     topics.value = topicRows;
     drafts.value = draftRows;
     checked.value = {};
-    selectedCandidateKey.value = reconcileRows[0] ? `${reconcileRows[0].previousId}:${reconcileRows[0].currentId}` : null;
-    selectedTopicTaskKey.value = topicQueue.value[0]?.key ?? null;
-    if (!topicQueue.value.length && draftRows.some(item => item.status === 'review')) activeTab.value = 'drafts';
-    else if (!topicQueue.value.length && reconcileRows.length) {
+    if (!topicQueue.value.length && activeTab.value === 'topics' && pendingDrafts.value.length) activeTab.value = 'drafts';
+    else if (!topicQueue.value.length && activeTab.value === 'topics' && reconcileRows.length) {
       activeTab.value = 'legacy';
     }
+    selectedBatchKeys.value = new Set([...selectedBatchKeys.value].filter(key => batchKeys.value.has(key)));
   } catch (cause) {
     error.value = String(cause);
   } finally {
     loading.value = false;
+  }
+}
+
+async function applyBatch(action: BatchItem['action']) {
+  const selected = selectedBatchItems.value.filter(item => item.action === action);
+  if (action === 'copy') {
+    error.value = '';
+    batchStatus.value = '';
+    batchErrors.value = [];
+    try {
+      const ids = selected.map(item => item.id).join('\n');
+      await navigator.clipboard.writeText(`请使用 KnowTrace MCP 逐项整理以下任务。对每项调用 claim_memory_task，以同一 claimant 核对来源原文并调用 submit_memory_task。无法完成时释放该任务。\n${ids}`);
+      batchStatus.value = `已复制 ${selected.length} 项整理任务`;
+    } catch (cause) {
+      error.value = `无法复制助手任务 · ${String(cause)}`;
+    }
+    return;
+  }
+  const byId = new Map(selected.map(item => [item.id, item]));
+  applying.value = true;
+  batchStatus.value = '';
+  batchErrors.value = [];
+  error.value = '';
+  try {
+    const results = await topicBatch(action, [...byId.keys()]);
+    const label = batchActions.value.find(item => item.action === action)?.label;
+    let count = 0;
+    for (const result of results) {
+      const item = byId.get(result.id)!;
+      if (result.error) batchErrors.value.push({ id: result.id, title: item.title, error: result.error });
+      else {
+        count++;
+        selectedBatchKeys.value.delete(item.key);
+      }
+    }
+    batchStatus.value = `${label} ${count} 项${batchErrors.value.length ? `，${batchErrors.value.length} 项未完成` : ''}`;
+    await preview();
+    emit('batchChanged');
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    applying.value = false;
   }
 }
 
@@ -223,7 +288,16 @@ async function applyDraft(id: string) {
   finally { applying.value = false; }
 }
 
-watch(() => props.repositoryId, () => { void preview(); });
+watch(activeTab, () => { selectedBatchKeys.value.clear(); });
+watch(() => props.repositoryId, () => {
+  selectedBatchKeys.value.clear();
+  batchStatus.value = '';
+  batchErrors.value = [];
+  selectedTopicTaskKey.value = null;
+  selectedDraftId.value = null;
+  selectedCandidateKey.value = null;
+  void preview();
+});
 onMounted(() => { void preview(); });
 </script>
 
@@ -253,26 +327,47 @@ onMounted(() => { void preview(); });
     </header>
 
     <nav class="reconcile-tabs" aria-label="整理分类">
-      <button type="button" :class="{ active: activeTab === 'topics' }" data-testid="reconcile-tab-topics" @click="activeTab = 'topics'">
+      <button type="button" :disabled="applying" :class="{ active: activeTab === 'topics' }" data-testid="reconcile-tab-topics" @click="activeTab = 'topics'">
         主题更新 {{ topicQueue.length }}
       </button>
-      <button type="button" :class="{ active: activeTab === 'drafts' }" data-testid="reconcile-tab-drafts" @click="activeTab = 'drafts'">主题草稿 {{ pendingDrafts.length }}</button>
-      <button type="button" :class="{ active: activeTab === 'legacy' }" data-testid="reconcile-tab-legacy" @click="activeTab = 'legacy'">
+      <button type="button" :disabled="applying" :class="{ active: activeTab === 'drafts' }" data-testid="reconcile-tab-drafts" @click="activeTab = 'drafts'">主题草稿 {{ pendingDrafts.length }}</button>
+      <button type="button" :disabled="applying" :class="{ active: activeTab === 'legacy' }" data-testid="reconcile-tab-legacy" @click="activeTab = 'legacy'">
         旧记忆承接 {{ candidates.length }}
       </button>
     </nav>
 
     <p v-if="error" class="search-error" role="alert">
-      {{ error }} <button class="text-button" @click="preview">重新加载</button>
+      {{ error }} <button class="text-button" :disabled="applying" @click="preview">重新加载</button>
     </p>
+    <p v-if="batchStatus" role="status">{{ batchStatus }}</p>
+    <ul v-if="batchErrors.length" class="batch-errors search-error" role="alert">
+      <li v-for="failure in batchErrors" :key="failure.id">{{ failure.title }} · {{ failure.error }}</li>
+    </ul>
+    <div v-if="!loading && batchItems.length" class="batch-toolbar" aria-label="批量整理">
+      <label class="reconcile-choose">
+        <input type="checkbox" :disabled="applying"
+          :checked="selectedBatchItems.length === batchItems.length"
+          :indeterminate="selectedBatchItems.length > 0 && selectedBatchItems.length < batchItems.length"
+          data-testid="reconcile-batch-all"
+          @change="selectedBatchKeys = ($event.target as HTMLInputElement).checked ? new Set(batchKeys) : new Set()" />
+        全选可处理项 · 已选 {{ selectedBatchItems.length }} 项
+      </label>
+      <button v-for="item in batchActions.filter(item => item.count)" :key="item.action" type="button"
+        class="button primary" :disabled="applying" :data-testid="`reconcile-batch-${item.action}`" @click="applyBatch(item.action)">
+        {{ item.label }} {{ item.count }} 项
+      </button>
+    </div>
     <p v-if="loading" role="status">正在加载整理队列…</p>
 
     <div v-else-if="activeTab === 'drafts'" class="reconcile-workspace">
       <aside class="reconcile-list-panel glass-surface">
         <h2>待审阅草稿</h2>
-        <button v-for="draft in pendingDrafts" :key="draft.id" class="candidate-card" :class="{ selected: activeDraft?.id === draft.id }" @click="selectedDraftId = draft.id">
-          <strong>{{ draft.title }}</strong><p>{{ draft.content }}</p><small>{{ draft.memoryIds.length }} 条来源</small>
-        </button>
+        <div v-for="draft in pendingDrafts" :key="draft.id" class="batch-row">
+          <input v-model="selectedBatchKeys" type="checkbox" :value="draft.id" :aria-label="`选中草稿：${draft.title}`" :disabled="applying" />
+          <button type="button" class="candidate-card" :class="{ selected: activeDraft?.id === draft.id }" @click="selectedDraftId = draft.id">
+            <strong>{{ draft.title }}</strong><p>{{ draft.content }}</p><small>{{ draft.memoryIds.length }} 条来源</small>
+          </button>
+        </div>
         <p v-if="!pendingDrafts.length" class="muted">暂无主题草稿</p>
       </aside>
       <section v-if="activeDraft" class="reconcile-review-panel">
@@ -288,18 +383,15 @@ onMounted(() => { void preview(); });
       <aside class="reconcile-list-panel glass-surface">
         <h2>待处理主题</h2>
         <div class="reconcile-candidate-list">
-          <button
-            v-for="item in topicQueue"
-            :key="item.key"
-            type="button"
-            class="candidate-card"
-            :class="{ selected: activeTopicItem?.key === item.key }"
-            @click="selectedTopicTaskKey = item.key"
-          >
-            <strong>{{ item.topic?.title ?? item.task?.topicId }}</strong>
-            <p>{{ item.topic?.content ?? '来源或主题信息已更新' }}</p>
-            <small>{{ taskStatusInfo(item).label }}</small>
-          </button>
+          <div v-for="item in topicQueue" :key="item.key" class="batch-row">
+            <input v-if="batchKeys.has(item.key)" v-model="selectedBatchKeys" type="checkbox" :value="item.key"
+              :aria-label="`选中主题：${item.topic?.title}`" :disabled="applying" />
+            <button type="button" class="candidate-card" :class="{ selected: activeTopicItem?.key === item.key }" @click="selectedTopicTaskKey = item.key">
+              <strong>{{ item.topic?.title ?? item.task?.topicId }}</strong>
+              <p>{{ item.topic?.content ?? '来源或主题信息已更新' }}</p>
+              <small>{{ taskStatusInfo(item).label }}</small>
+            </button>
+          </div>
           <p v-if="!topicQueue.length" class="muted">当前范围没有待处理的主题更新任务。</p>
         </div>
 
@@ -344,7 +436,7 @@ onMounted(() => { void preview(); });
           </template>
           <template v-else-if="activeTopicItem.task.status === 'waiting'">
             <strong>等待助手领取</strong>
-            <p>该任务已在整理队列中（{{ activeTopicItem.task.id }}），等待 Codex 或 Harness 助手领取并提交更新建议。</p>
+            <p>该任务已在整理队列中（{{ activeTopicItem.task.id }}），等待已接入的编码助手领取并提交更新建议。</p>
           </template>
           <template v-else-if="activeTopicItem.task.status === 'claimed'">
             <strong>助手处理中</strong>
@@ -498,6 +590,11 @@ onMounted(() => { void preview(); });
 .reconcile-list-panel { padding: 18px; border-radius: var(--radius-panel); display: grid; gap: 14px; }
 .reconcile-list-panel h2 { font-size: 13px; color: var(--muted); }
 .reconcile-candidate-list { display: grid; gap: 8px; }
+.batch-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.batch-errors { padding-inline-start: 24px; }
+.batch-row { display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 8px; }
+.batch-row .candidate-card { grid-column: 2; min-width: 0; }
+.batch-row input { margin-top: 13px; accent-color: var(--accent); }
 .candidate-card {
   text-align: left; padding: 13px; border-radius: 12px; border: 1px solid var(--line);
   background: var(--bg); display: grid; gap: 5px;

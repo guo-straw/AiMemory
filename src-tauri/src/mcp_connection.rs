@@ -1,6 +1,10 @@
 use serde::Serialize;
 use std::path::Path;
 
+pub mod setup;
+#[cfg(target_os = "macos")]
+pub mod gemini_stdio;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpInfo {

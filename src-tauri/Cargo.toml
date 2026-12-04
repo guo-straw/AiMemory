@@ -1,6 +1,6 @@
 [package]
 name = "knowtrace"
-version = "0.3.0"
+version = "0.3.1"
 description = "KnowTrace · 知迹，本地项目记忆工作台"
 authors = ["KnowTrace"]
 edition = "2021"
@@ -19,8 +19,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 toml = "0.8"
+toml_edit = "0.25"
 semver = "1"
 serde_yaml_ng = "0.10"
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -40,6 +41,9 @@ pulldown-cmark = "0.13"
 dirs = "7"
 zstd = "0.13"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rmcp = { version = "3.11", default-features = false, features = ["client", "transport-io", "transport-streamable-http-client-reqwest"] }
 
 [dev-dependencies]
 rmcp = { version = "3.11", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }

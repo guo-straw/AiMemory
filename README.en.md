@@ -2,35 +2,32 @@
 
 [简体中文](README.md) · **English**
 
-KnowTrace is a desktop app for macOS and Windows that helps you find the decisions behind your code. It saves conclusions and verbatim source quotes from Codex or DeepSeek Harness conversations as local Markdown files, organized by project. In a new session, your coding assistant can use the Model Context Protocol (MCP) to look up both the decision and why it was made.
+KnowTrace is a desktop app for macOS and Windows that helps you find the decisions behind your code. It saves conclusions and verbatim source quotes from Codex, DeepSeek Harness, MiniMax Code, Gemini CLI, or Antigravity conversations as local Markdown files, organized by project. In a new session, your coding assistant can use the Model Context Protocol (MCP) to look up both the decision and why it was made.
 
-In v0.3.0, KnowTrace highlights **assistant MCP writeback first**: your assistant submits candidate memories before finishing a turn, and KnowTrace validates and adopts them after the turn completes, **reducing extra KnowTrace archive API calls** (the assistant itself still consumes its own model usage during the conversation and submission).
+## What's New in v0.3.1
 
-## What's New in v0.3.0
-
-- **Assistant MCP writeback first, automatic fallback archiving.** Codex or DeepSeek Harness can submit the turn’s complete candidate memories via `submit_memory` (or an empty `memories` array when nothing needs archiving). A receipt confirms submission only; once the turn completes and passes verbatim evidence, repository, and target validation, KnowTrace adopts it directly **without calling the KnowTrace archive chat API**. Only when submission is missing or invalid does KnowTrace run automatic fallback archiving via your configured chat API or standalone **Codex CLI**; if standalone CLI is unavailable or fails, KnowTrace falls back to a configured API, and if no API is available either, the turn stays pending. DeepSeek Harness supports MCP integration and is not used as a CLI model backend.
-- **Git and folder project modes, plus repository editing.** Group memories by Git repository identity or by configured project root folders (most specific match), with unmatched turns queued as pending association. Switching modes applies to new turns only and does not migrate historical memories. The repository context menu supports **Edit** (updating the name or Git remote URL and syncing linked memories, links, topics, and backups) and **Delete**.
-- **Independent online embedding queue and query cache (optional).** Markdown files and SQLite indexes are saved first. When an online embedding service is configured, memory vectors are generated asynchronously in an independent queue without recomputing unchanged content or service configurations, and failed vectors can be retried individually. When local memory embeddings are available, semantic search reuses the persistent query-vector cache first and calls the online embedding API only on a cache miss (so semantic search still works on a cache hit even if the online service is offline); when unconfigured, missing usable memory embeddings, or on request failure, it falls back to local keywords, while exact IDs resolve locally. Standalone CLI does not support embeddings.
-- **Topic workbench, topic tasks, and on-demand reading.** Adds a Topic Workbench, user-reviewed assistant topic drafts, evidence and change tracking, a topic organization queue, and bounded project-context previews. When related source memories change, MCP retrieval can attach a pending topic organization task; stale topics are marked pending update and appear as traceable index entries only rather than treating outdated conclusions as current facts.
-- **Model services and one-click MCP rules.** Adds built-in AiHubMix support, dynamic model catalog refresh, and an API key guide. MCP setup supports one-click user- or project-scope rule installation for both Codex and DeepSeek Harness, with target path display, managed rule copy, and readback verification on failure. Service status, rule installation, and actual writeback history are displayed separately.
-- **Itemized archive usage and UI refinements.** Tracks assistant writebacks, standalone CLI, archive chat API, memory embeddings, query embeddings, and model tests separately (marking unreported usage as unknown), refines graph diamond markers and label collision avoidance, and displays standard Windows drive or UNC paths in the UI.
+- **Batch memory reconciliation.** Create or refresh topic tasks and adopt reviewed updates or drafts in batches. Conflicts are reported per item.
+- **Cross-source updates.** Different assistants and sessions can update the same issue in a repository. Each source shows the assistant icon, timestamp, and verbatim evidence. Changes to a manually confirmed conclusion require approval.
+- **In-app MCP setup.** Configure Codex, MiniMax Code, and Antigravity at project scope by default. Preview changes before writing and retain existing settings. Gemini on macOS can connect with a local MCP launcher.
+- **Model services and archiving.** MiniMax chat supports two regions. Standalone backends include Codex, MiniMax Code, Gemini CLI, and Antigravity CLI. Manage assistant connections, rules, and automatic archiving on the MCP Connection page.
+- **Session usage and settings.** More assistant sources are available, with distinct CLI and desktop filters for Codex and Antigravity. API and CLI forms share a layout, and the tray preference is under General settings.
 
 ### Core capabilities
 
 - **Memory priority, forget/restore, and reconciliation.** Set priorities to Core, Important, Normal, or Reference (manual priorities survive automatic archiving), and pause or restore AI retrieval per memory at any time. The workbench shows all memories with local keyword search and **Reconcile Old Memories** to preview superseding candidates with source quotes before applying.
 - **File snapshots, memory packages, and notifications.** Referenced design files are snapshotted locally when content changes, shown as diamonds in the star map, and bundled in ZIP exports alongside legacy JSON import support; MCP `read_memory` returns local snapshot paths on demand. Top-bar notifications support **Mark all read** and jump straight to the relevant settings or queue view.
 
-## Download v0.3.0
+## Download v0.3.1
 
-Upgrading preserves your existing memory library, model settings, theme and appearance settings, and archive progress. [View v0.3.0 release notes](https://github.com/guo-straw/KnowTrace/releases/tag/v0.3.0)
+Upgrading preserves your existing memory library, model settings, theme and appearance settings, and archive progress. [View v0.3.1 release notes](https://github.com/guo-straw/KnowTrace/releases/tag/v0.3.1)
 
 | Platform | Installer |
 | --- | --- |
-| macOS · Apple silicon (M series) | [Download the ARM64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.0/KnowTrace_0.3.0_aarch64.dmg) |
-| macOS · Intel | [Download the x64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.0/KnowTrace_0.3.0_x64.dmg) |
-| Windows · x64 | [Download the installer](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.0/KnowTrace_0.3.0_x64-setup.exe) |
+| macOS · Apple silicon (M series) | [Download the ARM64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.1/KnowTrace_0.3.1_aarch64.dmg) |
+| macOS · Intel | [Download the x64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.1/KnowTrace_0.3.1_x64.dmg) |
+| Windows · x64 | [Download the installer](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.1/KnowTrace_0.3.1_x64-setup.exe) |
 
-Previous releases: [v0.2.9](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.9) · [v0.2.8](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.8) · [v0.2.7](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.7) · [v0.2.6](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.6) · [v0.2.5](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.5)
+Previous releases: [v0.3.0](https://github.com/guo-straw/KnowTrace/releases/tag/v0.3.0) · [v0.2.9](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.9) · [v0.2.8](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.8) · [v0.2.7](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.7) · [v0.2.6](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.6) · [v0.2.5](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.5)
 
 The macOS builds use ad hoc signing and have not been notarized by Apple. The Windows installer is unsigned.
 
@@ -44,7 +41,7 @@ The macOS builds use ad hoc signing and have not been notarized by Apple. The Wi
 
 In the sample project, ask “Why did we switch export progress to polling?” The saved decision explains that an older proxy service buffered server-sent events, so the team chose to poll every two seconds and stop when the job finishes or the user leaves the page. Open the memory to read the original quote. [Sample data](scripts/fixtures/graph-seed.json)
 
-- **Archive by issue and preserve manual edits.** When automatic archiving is enabled, KnowTrace captures quote-backed decisions from root turns in your selected Codex and/or DeepSeek Harness sources that start and finish successfully after activation. Follow-ups on the same issue append evidence to the existing memory while protecting manually edited conclusions or proposing suggested updates.
+- **Archive by issue and preserve manual edits.** When automatic archiving is enabled, KnowTrace captures quote-backed decisions from root turns in your selected assistant sources that start and finish successfully after activation. Follow-ups on the same issue append evidence to the existing memory while protecting manually edited conclusions or proposing suggested updates.
 - **Read summaries first, fetch sources on demand.** The desktop workbench searches locally by keyword without calling models. MCP `search_memories` returns up to five summaries by default (5 is the default, not a hard cap, and may attach a pending topic organization task when related topics change); assistants call `list_memory_sections` and `read_memory` on demand for a specific section, single-turn quote, full Markdown, or local snapshot path.
 - **Project-aware grouping and cross-project links.** Multi-repo turns are filed to their respective Git repositories or configured project folders, while related decisions across files or projects remain linked in detail views and the memory star map.
 - **Explore the star map and manage repositories.** Zoom from 35% to 1600% with adjustable label density. Right-click a repository in the sidebar or settings to edit or delete it; deletion removes links and moves files to the local `.aimemory/trash` folder without modifying your source repository.
@@ -58,7 +55,7 @@ The two diagrams below reflect the primary memory write and MCP retrieval pipeli
 
 <img src="assets/readme/memory-write.en.svg" width="900" alt="KnowTrace 0.3.0 memory write and update flow">
 
-After a turn completes successfully, KnowTrace validates (verbatim quote, repository, and target) and adopts assistant MCP `submit_memory` submissions first, skipping the KnowTrace archive chat API; if writeback is missing or invalid, automatic fallback archiving runs via your configured chat API or standalone Codex CLI (falling back to a configured API if standalone CLI is unavailable or fails, or remaining pending if no API is available).
+After a turn completes successfully, KnowTrace validates (verbatim quote, repository, and target) and adopts assistant MCP `submit_memory` submissions first, skipping the KnowTrace archive chat API; if writeback is missing or invalid, automatic fallback archiving runs via your configured chat API or a standalone CLI (falling back to a configured API if standalone CLI is unavailable or fails, or remaining pending if no API is available).
 
 Adopting an empty `memories` array creates no memories or embeddings; when memories are produced and content needs updating, local Markdown and SQLite indexes are written first, and online embeddings are queued asynchronously only when an online embedding service is also configured.
 
@@ -70,9 +67,9 @@ Adopting an empty `memories` array creates no memories or embeddings; when memor
 
 Exact IDs resolve locally. When usable local memory embeddings exist, semantic search reuses the persistent query-vector cache first (remaining available on a cache hit even when the online service is offline) and calls the online embedding API only on a cache miss; if unconfigured, lacking usable memory embeddings, or on request failure, it falls back to local keywords. When related memory changes leave a topic needing updates, retrieval may attach a pending topic organization task, with stale topics surfaced only as traceable index entries.
 
-## Session usage statistics (Codex / DeepSeek Harness)
+## Session usage statistics
 
-Open **Archives & Usage → Session Usage** to inspect local Codex and DeepSeek Harness tokens, cache hits, daily trends, usage calendar, and breakdowns by session, model, and project, with source-tagged CSV export. KnowTrace scans `sessions` and `archived_sessions` for Codex and reads Harness V4 framed Zstandard or JSONL logs directly from its data root (default `~/.dsh`, or a `sessions` subdirectory) without modifying original logs and independently of automatic archiving.
+Open **Archives & Usage → Session Usage** to inspect local Codex, DeepSeek Harness, MiniMax Code, Gemini CLI, and Antigravity tokens, cache hits, daily trends, usage calendar, and breakdowns by session, model, and project, with source-tagged CSV export. KnowTrace scans `sessions` and `archived_sessions` for Codex and reads Harness V4 framed Zstandard or JSONL logs directly from its data root (default `~/.dsh`, or a `sessions` subdirectory) without modifying original logs and independently of automatic archiving.
 
 Harness accounting follows native model-step records: it separates root sessions from subagents, excludes fork-inherited usage, retains real failures and retries, sums uncached input with cache read and write tokens without double-counting the same step settlement, and never fabricates Codex quota snapshots. Auxiliary requests such as compaction or title generation are outside this log scope, so usage statistics and reference costs **do not equal a complete provider bill**.
 
@@ -82,7 +79,7 @@ Reference costs use bundled [OpenAI API prices](https://developers.openai.com/ap
 
 1. **Choose a library and project**: Open **Settings & Connections → Memory Library & Repositories**, pick a local library folder, and add your project’s Git remote or switch to folder mode to configure project root folders. Select **New Memory** in the workbench to record your first decision.
 2. **Connect MCP and install rules**: KnowTrace starts its local MCP server automatically on launch (Streamable HTTP, default `http://127.0.0.1:37241/mcp`). Copy the address from **Settings & Connections → MCP Connection** into your assistant’s MCP config and install user- or project-scope rules in one click for Codex and DeepSeek Harness; if installation fails, copy the managed rule block and run readback verification, or copy the fallback snippet below into your project rules.
-3. **Enable automatic archiving and semantic search (optional)**: Configure a chat service (including built-in AiHubMix or a standalone Codex CLI chat backend) and an optional online embedding service under **Model Services**, then select Codex and/or DeepSeek Harness under **Automatic Archiving** and save. Only new root turns that start and finish successfully after activation are archived, with no backfill of historical or subagent turns.
+3. **Enable automatic archiving and semantic search (optional)**: Configure a chat service (including built-in MiniMax or a standalone CLI chat backend) and an optional online embedding service under **Model Services**, then select assistant sources under **MCP Connection** and save. Only new root turns that start and finish successfully after activation are archived, with no backfill of historical or subagent turns.
 4. **Inspect access and usage**: Use **Memory Access** to review per-session MCP lookups, and **Archives & Usage** to monitor archive queues, itemized call counts, and local session usage.
 
 <details>

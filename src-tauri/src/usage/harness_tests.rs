@@ -727,6 +727,7 @@ fn harness_partial_frame_is_counted_once_after_it_is_complete() {
 fn missing_default_roots_are_empty_and_one_invalid_root_does_not_block_the_other() {
     let (temp, mut store, home) = setup();
     let directories = Directories {
+        external: Default::default(),
         codex: home.join("missing").to_string_lossy().into_owned(),
         harness: temp
             .path()
@@ -1065,6 +1066,7 @@ fn local_harness_log_replay() {
         .map(PathBuf::from)
         .unwrap_or_else(crate::harness::default_harness_directory);
     let directories = Directories {
+        external: Default::default(),
         codex: temp
             .path()
             .join("missing-codex")

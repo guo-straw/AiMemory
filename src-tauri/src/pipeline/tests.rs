@@ -205,11 +205,12 @@ fn lexical_archive_candidates_recover_an_old_topic_across_sessions() {
 }
 
 #[test]
-fn legacy_auto_hash_is_restored_from_saved_extraction_and_replay_keeps_source_once() {
+fn another_client_can_update_a_legacy_archive_and_replay_keeps_each_source_once() {
     let root = fixture();
     let mut vault = Vault::open(root.path()).unwrap();
     let mut pipeline = Pipeline::open(root.path()).unwrap();
-    let first = turn("baseline");
+    let mut first = turn("baseline");
+    first.codex_surface = Some(crate::codex::CodexSurface::Cli);
     ingest(&mut pipeline, &first);
     let mut result = extraction();
     result.memories.truncate(1);
@@ -228,10 +229,17 @@ fn legacy_auto_hash_is_restored_from_saved_extraction_and_replay_keeps_source_on
         .join("\n");
     fs::write(&memory.path, raw).unwrap();
     vault.refresh().unwrap();
-    let second = turn("followup");
-    ingest(&mut pipeline, &second);
+    let mut second = turn("followup");
+    second.source_id = "gemini:followup:1".into();
+    second.session_id = "gemini:followup".into();
+    second.completed_at = "2026-11-22T03:00:01.000Z".into();
+    second.user_text = "终态和卸载时停止轮询。".into();
+    pipeline.ingest_external(std::slice::from_ref(&second), None).unwrap();
+    result.memories[0].op = Some(crate::model_api::ArchiveOp::Update);
     result.memories[0].target_id = Some(memory.id.clone());
-    result.memories[0].summary = "终态和卸载时停止轮询。".into();
+    result.memories[0].summary = second.user_text.clone();
+    result.memories[0].evidence = second.user_text.clone();
+    crate::model_api::validate_memories(&result.memories, &second, &pipeline.archive_topics(&second).unwrap()).unwrap();
     pipeline
         .extraction_complete(&second.source_id, &result)
         .unwrap();
@@ -251,7 +259,16 @@ fn legacy_auto_hash_is_restored_from_saved_extraction_and_replay_keeps_source_on
         .unwrap();
     pipeline.materialize(&mut vault).unwrap();
     assert_eq!(vault.read(&memory.id).unwrap().revision, changed.revision);
-    assert_eq!(vault.read(&memory.id).unwrap().evidence_sources.len(), 2);
+    vault.rebuild().unwrap();
+    let record = vault.read(&memory.id).unwrap();
+    let [original, update] = record.evidence_sources.as_slice() else { panic!("expected two sources"); };
+    assert_eq!(original.client.as_deref(), Some("codex-cli"));
+    assert_eq!(original.quote.as_deref(), Some(first.user_text.as_str()));
+    assert_eq!(update.client.as_deref(), Some("gemini"));
+    assert_eq!(update.quote.as_deref(), Some(second.user_text.as_str()));
+    assert_eq!(update.completed_at.as_deref(), Some(second.completed_at.as_str()));
+    assert_eq!(vault.memories_for_session(&first.session_id).unwrap()[0].id, memory.id);
+    assert_eq!(vault.memories_for_session(&second.session_id).unwrap()[0].id, memory.id);
     assert_eq!(
         pipeline
             .status(false, None, false, None)
@@ -259,6 +276,59 @@ fn legacy_auto_hash_is_restored_from_saved_extraction_and_replay_keeps_source_on
             .chat_input_tokens,
         34
     );
+}
+
+#[test]
+fn mcp_update_can_reference_a_manual_item_outside_archive_candidates() {
+    use crate::model_api::ArchiveOp;
+
+    let root = fixture();
+    let mut vault = Vault::open(root.path()).unwrap();
+    let mut pipeline = Pipeline::open(root.path()).unwrap();
+    let mut followup = turn("confirmed");
+    followup.cwd = root.path().display().to_string();
+    followup.source_id = "harness:thread:confirmed".into();
+    followup.session_id = "harness:thread".into();
+    followup.user_text = "同时清理计时器。".into();
+    followup.assistant_text.clear();
+    followup.completed_at = chrono::Utc::now().to_rfc3339();
+    let repository = followup.repositories().remove(0);
+    let repository = vault.add_repository(RepositoryInput {
+        name: repository.name,
+        remote: repository.remote,
+    }).unwrap();
+    let save = |vault: &mut Vault, title: &str| vault.save(MemoryInput {
+        id: None, repository_id: repository.id.clone(), title: title.into(),
+        kind: "技术决策".into(), tags: Vec::new(), markdown: "## 结论\n\n原本的人工结论。\n".into(),
+        related_ids: Vec::new(), revision: None, source: Some("架构讨论".into()),
+    }).unwrap();
+    let manual = save(&mut vault, "进度轮询");
+    for index in 0..9 {
+        save(&mut vault, &format!("清理计时器示例 {index}"));
+    }
+    assert!(!pipeline.archive_topics(&followup).unwrap().iter().any(|topic| topic.id == manual.summary.id));
+    let update = ExtractedMemory {
+        op: Some(ArchiveOp::Update),
+        target_id: Some(manual.summary.id.clone()),
+        title: manual.summary.title.clone(),
+        kind: manual.summary.kind.clone(),
+        summary: "页面卸载时停止并清理计时器。".into(),
+        details: followup.user_text.clone(),
+        evidence: followup.user_text.clone(),
+        ..Default::default()
+    };
+    followup.submission_receipt = Some(pipeline.submit_memory(&followup.cwd, &[update]).unwrap());
+    pipeline.ingest_harness(Path::new(&followup.session_path), &HarnessCursor::default(), std::slice::from_ref(&followup)).unwrap();
+    pipeline.materialize(&mut vault).unwrap();
+
+    let record = vault.read(&manual.summary.id).unwrap();
+    assert_eq!(record.current_conclusion, manual.current_conclusion);
+    assert_eq!(record.conclusion_owner, "manual");
+    assert_eq!(record.source, manual.source);
+    assert_eq!(record.suggestions.len(), 1);
+    assert_eq!(record.evidence_sources[0].client.as_deref(), Some("harness"));
+    assert_eq!(record.evidence_sources[0].quote.as_deref(), Some(followup.user_text.as_str()));
+    assert_eq!(vault.search(Some(&repository.id), "").unwrap().len(), 10);
 }
 
 #[tokio::test]
@@ -311,6 +381,7 @@ fn turn(id: &str) -> CodexTurn {
         submission_receipt: None,
         claim_receipts: Vec::new(),
         session_path: "/codex/sessions/rollout-test.jsonl".into(),
+        codex_surface: None,
         code_repositories: Vec::new(),
         produced_files: Default::default(),
     }

@@ -221,12 +221,20 @@ pub struct MemoryInput {
 pub struct ArchiveSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
     pub source_id: String,
     pub session_id: String,
     pub turn_id: String,
     pub input_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_role: Option<String>,
+}
+
+impl ArchiveSource {
+    pub fn client(&self) -> &str {
+        self.client.as_deref().unwrap_or_else(|| crate::external_sessions::client_of(&self.source_id))
+    }
 }
 
 #[derive(Clone)]
@@ -377,6 +385,25 @@ impl Vault {
         Ok(repository)
     }
 
+    pub fn link_repository_checkout(&mut self, id: &str, path: &str) -> Result<Repository, String> {
+        let previous = self.repositories.get(id).ok_or("未找到这个仓库")?;
+        let directory = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
+        let checkout = crate::code_context::resolve_repositories(&BTreeSet::from([directory]))
+            .into_iter()
+            .next()
+            .ok_or("所选目录不在带有远程地址的 Git 仓库内")?;
+        if previous.remote != checkout.remote {
+            return Err(format!("所选目录的 Git 地址与「{}」不匹配", previous.name));
+        }
+        let repository = Repository { root: Some(checkout.root), ..previous.clone() };
+        let previous = self.repositories.insert(id.into(), repository.clone()).unwrap();
+        if let Err(error) = self.persist_repositories() {
+            self.repositories.insert(id.into(), previous);
+            return Err(error);
+        }
+        Ok(repository)
+    }
+
     pub fn update_repository(
         &mut self,
         id: &str,
@@ -441,11 +468,12 @@ impl Vault {
                 return Err(format!("该 Git 远程地址已接入仓库「{}」", existing.name));
             }
         }
+        let root = (remote == previous.remote).then(|| previous.root.clone()).flatten();
         Ok(Repository {
             id: updated_id,
             name,
             remote,
-            basis: previous.basis.clone(), root: previous.root.clone(),
+            basis: previous.basis.clone(), root,
             memory_count: previous.memory_count,
         })
     }
@@ -1056,19 +1084,12 @@ impl Vault {
             .ok_or("未找到本仓库中的归档事项")?;
         let path = Path::new(&path);
         let mut document = parse_document(path)?;
-        let first = field(&document.meta, "codex_source_id").ok_or("该记忆没有归档来源")?;
-        let mut followups: Vec<ArchiveSource> = document
-            .meta
-            .get("codex_followups")
-            .cloned()
-            .map(serde_yaml_ng::from_value)
-            .transpose()
-            .map_err(|e| format!("事项的归档来源格式错误：{e}"))?
-            .unwrap_or_default();
-        if first == source.source_id || followups.iter().any(|s| s.source_id == source.source_id) {
+        let sources = archive_sources(&document.meta)?;
+        if sources.iter().any(|s| s.source_id == source.source_id) {
             return self.read(id);
         }
-        if field(&document.meta, "archive_summary_hash").is_none() {
+        let has_initial_archive = field(&document.meta, "codex_source_id").is_some();
+        if has_initial_archive && field(&document.meta, "archive_summary_hash").is_none() {
             if let Some(baseline) = previous_auto_summary
                 .filter(|baseline| Some(baseline.trim()) == conclusion(&document.markdown))
             {
@@ -1095,6 +1116,7 @@ impl Vault {
         let owner = conclusion_owner(&document);
         let previous = conclusion(&document.markdown).unwrap_or("");
         let mut markdown = document.markdown.clone();
+        let mut event = "补充依据";
         let transition = match memory.conclusion_change {
             Some(ConclusionChange::Current) => Some(ConclusionState::Current),
             Some(ConclusionChange::Withdrawn) => Some(ConclusionState::Withdrawn),
@@ -1117,6 +1139,7 @@ impl Vault {
         let replacement = previous != memory.summary.trim()
             && memory.conclusion_change != Some(ConclusionChange::Unchanged);
         if !memory.file_paths.is_empty()
+            && sources.iter().any(|previous| previous.client() == source.client())
             && !files_changed
             && !priority_changed
             && !replacement
@@ -1138,6 +1161,7 @@ impl Vault {
             || memory.conclusion_change == Some(ConclusionChange::NeedsReview)
         {
             if owner == "auto" && !needs_review {
+                event = "更新结论与依据";
                 markdown = memory_markdown::replace_conclusion(&markdown, &memory.summary);
                 set(
                     &mut document.meta,
@@ -1151,7 +1175,7 @@ impl Vault {
                     previous,
                     &format!(
                         "自动结论；来源：{}",
-                        archive_sources(&document.meta)?
+                        sources
                             .iter()
                             .map(|s| s.source_id.as_str())
                             .collect::<Vec<_>>()
@@ -1166,6 +1190,7 @@ impl Vault {
                         .to_string(),
                 )?;
             } else {
+                event = "补充依据与待采用建议";
                 if let Some(ConclusionState::Withdrawn) = transition {
                     let mut statuses: BTreeMap<String, ConclusionState> =
                         meta_map(&document.meta, "suggested_conclusion_states")?;
@@ -1199,6 +1224,7 @@ impl Vault {
                 tags.push(tag.clone());
             }
         }
+        let mut followups: Vec<_> = sources.into_iter().skip(usize::from(has_initial_archive)).collect();
         followups.push(source.clone());
         let mut code_paths = strings(&document.meta, "code_paths")?;
         code_paths.extend(memory.code_paths.iter().cloned());
@@ -1225,13 +1251,9 @@ impl Vault {
             &markdown,
             Some(&document.revision),
             &format!(
-                "自动续写 · 来源 {} · {}",
+                "自动续写 · {} · {} · {event}",
+                crate::external_sessions::label_for_client(source.client()),
                 source.source_id,
-                if owner == "auto" {
-                    "更新结论与依据"
-                } else {
-                    "保留人工结论，补充依据与建议"
-                }
             ),
         )
     }
@@ -1246,10 +1268,10 @@ impl Vault {
     ) -> Result<MemoryRecord, String> {
         validate_memory(&input)?;
         let mut body = input.markdown.clone();
-        let mut update = if source.is_some() {
-            "自动归档".to_string()
+        let mut update = if let Some(source) = source {
+            format!("自动归档 · {}", crate::external_sessions::label_for_client(source.client()))
         } else {
-            "创建记忆".to_string()
+            "人工创建记忆".to_string()
         };
         let repository = self
             .repositories
@@ -1351,6 +1373,7 @@ impl Vault {
         }
         if let Some(source) = source {
             set(&mut meta, "codex_source_id", &source.source_id)?;
+            set(&mut meta, "archive_client", &source.client())?;
             if let Some(time) = &source.completed_at {
                 set(&mut meta, "codex_completed_at", time)?;
                 set(&mut meta, "conclusion_as_of", time)?;
@@ -1379,10 +1402,7 @@ impl Vault {
             {
                 body.insert_str(
                     section.body_start,
-                    &format!(
-                        "\n<!-- source:{} -->\n\n**会话 {} · 轮次 {}**\n",
-                        source.source_id, source.session_id, source.turn_id
-                    ),
+                    &format!("\n{}\n", source_evidence_heading(source)),
                 );
             }
             set(
@@ -1789,6 +1809,7 @@ fn archive_sources(meta: &Mapping) -> Result<Vec<ArchiveSource>, String> {
     if let Some(source_id) = field(meta, "codex_source_id") {
         sources.push(ArchiveSource {
             completed_at: field(meta, "codex_completed_at"),
+            client: field(meta, "archive_client"),
             source_id,
             session_id: field(meta, "codex_session_id").unwrap_or_default(),
             turn_id: field(meta, "codex_turn_id").unwrap_or_default(),
@@ -1808,16 +1829,23 @@ fn archive_sources(meta: &Mapping) -> Result<Vec<ArchiveSource>, String> {
     Ok(sources)
 }
 
+fn source_evidence_heading(source: &ArchiveSource) -> String {
+    format!(
+        "<!-- source:{} -->\n\n**{} · 会话 {} · 轮次 {}**",
+        source.source_id,
+        crate::external_sessions::label_for_client(source.client()),
+        source.session_id,
+        source.turn_id,
+    )
+}
+
 fn source_evidence(source: &ArchiveSource, evidence: &str) -> String {
     let quote = evidence
         .split('\n')
         .map(|line| format!("> {line}"))
         .collect::<Vec<_>>()
         .join("\n");
-    format!(
-        "<!-- source:{} -->\n\n**会话 {} · 轮次 {}**\n\n{quote}",
-        source.source_id, source.session_id, source.turn_id
-    )
+    format!("{}\n\n{quote}", source_evidence_heading(source))
 }
 
 fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemorySummary> {

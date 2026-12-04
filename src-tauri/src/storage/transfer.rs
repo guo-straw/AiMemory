@@ -79,7 +79,7 @@ impl Vault {
                     name: repository.name.clone(),
                     remote: repository.remote.clone(),
                     basis: Some(repository.basis.clone()),
-                    root: repository.root.clone(),
+                    root: repository.root.clone().filter(|_| repository.basis == "folder"),
                 })
                 .collect(),
         })

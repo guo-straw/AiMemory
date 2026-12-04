@@ -593,6 +593,7 @@ fn finish_turn(
         user_text: pending.user_messages.join("\n\n"),
         assistant_text: assistant.to_string(),
         session_path: path.display().to_string(),
+        codex_surface: None,
         submission_receipt: pending.submission_receipt.clone(),
         claim_receipts: pending.claim_receipts.clone(),
         code_repositories,

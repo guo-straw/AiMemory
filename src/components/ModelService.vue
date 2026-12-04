@@ -7,18 +7,47 @@ import {
   FolderOpen, Layers2, MessagesSquare, PlugZap, RefreshCw, Scan, Terminal, UserRoundCheck,
 } from 'lucide-vue-next';
 import {
+  antigravityCliInspect, antigravityCliModels, antigravityCliScan, antigravityCliTest, chooseAntigravityCliFile,
   apiModels, apiTest, chooseCodexCliFile, codexCliInspect,
   codexCliModels, codexCliScan, codexCliTest,
+  chooseGeminiCliFile, geminiCliInspect, geminiCliModels, geminiCliScan, geminiCliTest,
+  chooseMiniMaxCliFile, minimaxCliInspect, minimaxCliModels, minimaxCliScan, minimaxCliTest,
 } from '../api';
-import { createServiceDraft, modelPresets, normalizedEndpoint, providers, serviceInput } from '../model-services';
+import { createServiceDraft, miniMaxEndpoints, modelPresets, normalizedEndpoint, providers, serviceInput } from '../model-services';
 import type { ServiceDraft, ServiceKind } from '../model-services';
-import type { ChatBackend, CodexCliInfo, ConnectionTest, ServiceConfig, ServiceProvider } from '../types';
+import type { ChatBackend, CliSettings, CodexCliInfo, ConnectionTest, ServiceConfig, ServiceProvider } from '../types';
+import { clientMarks } from '../client-marks';
 import AppSelect from './AppSelect.vue';
 import ModelCombobox from './ModelCombobox.vue';
 import type { ModelOption } from './ModelCombobox.vue';
 import openaiMark from '../assets/providers/openai.svg';
 import deepseekMark from '../assets/providers/deepseek.svg';
 import aihubmixMark from '../assets/providers/aihubmix.svg';
+import minimaxMark from '../assets/providers/minimax.png';
+
+const providerMarks = { openai: openaiMark, deepseek: deepseekMark, aihubmix: aihubmixMark, minimax: minimaxMark };
+const cliProviders = [
+  {
+    id: 'codex', backend: 'codexCli', label: 'Codex', name: '独立 Codex CLI', mark: clientMarks.codex,
+    guide: 'https://learn.chatgpt.com/docs/codex/cli',
+    scan: codexCliScan, inspect: codexCliInspect, models: codexCliModels, test: codexCliTest, pick: chooseCodexCliFile,
+  },
+  {
+    id: 'minimax', backend: 'minimaxCli', label: 'MiniMax Code', name: 'MiniMax Code CLI', mark: clientMarks.minimax,
+    guide: 'https://github.com/MiniMax-AI/minimax-code/blob/main/docs/installation.md',
+    scan: minimaxCliScan, inspect: minimaxCliInspect, models: minimaxCliModels, test: minimaxCliTest, pick: chooseMiniMaxCliFile,
+  },
+  {
+    id: 'gemini', backend: 'geminiCli', label: 'Gemini CLI', name: 'Gemini CLI', mark: clientMarks.gemini,
+    guide: 'https://geminicli.com/docs/get-started/installation/',
+    scan: geminiCliScan, inspect: geminiCliInspect, models: geminiCliModels, test: geminiCliTest, pick: chooseGeminiCliFile,
+  },
+  {
+    id: 'antigravity', backend: 'antigravityCli', label: 'Antigravity CLI', name: 'Antigravity CLI', mark: clientMarks.antigravity,
+    guide: 'https://antigravity.google/download',
+    scan: antigravityCliScan, inspect: antigravityCliInspect, models: antigravityCliModels, test: antigravityCliTest, pick: chooseAntigravityCliFile,
+  },
+] as const;
 
 const props = defineProps<{
   kind: ServiceKind;
@@ -27,6 +56,9 @@ const props = defineProps<{
   chatBackend?: ChatBackend;
   codexCliPath?: string;
   codexCliModel?: string;
+  minimaxCli?: CliSettings;
+  geminiCli?: CliSettings;
+  antigravityCli?: CliSettings;
 }>();
 
 const emit = defineEmits<{
@@ -34,6 +66,9 @@ const emit = defineEmits<{
   'update:chatBackend': [value: ChatBackend];
   'update:codexCliPath': [value: string];
   'update:codexCliModel': [value: string];
+  'update:minimaxCli': [value: CliSettings];
+  'update:geminiCli': [value: CliSettings];
+  'update:antigravityCli': [value: CliSettings];
 }>();
 
 const draft = defineModel<ServiceDraft>({ required: true });
@@ -43,7 +78,6 @@ const tests = reactive({ running: false, result: null as ConnectionTest | null, 
 const models = reactive({ running: false, ids: [] as string[], loaded: false, error: '', manual: false });
 const cli = reactive({
   scanning: false,
-  scanned: false,
   candidates: [] as CodexCliInfo[],
   info: null as CodexCliInfo | null,
   inspectError: '',
@@ -67,7 +101,36 @@ let cached: Partial<Record<ServiceProvider, ServiceDraft>> = {};
 
 const isChat = computed(() => props.kind === 'chat');
 const backend = computed<ChatBackend>(() => (isChat.value ? (props.chatBackend ?? 'api') : 'api'));
-const providerOptions = computed(() => providers.filter(item => isChat.value || item.value !== 'deepseek'));
+const lastCli = ref<Exclude<ChatBackend, 'api'>>('codexCli');
+const cliCommands = computed(() => cliProviders.find(provider => provider.backend === backend.value) ?? cliProviders[0]);
+const cliName = computed(() => cliCommands.value.name);
+const cliSettings = computed(() => {
+  switch (backend.value) {
+    case 'antigravityCli': return props.antigravityCli;
+    case 'geminiCli': return props.geminiCli;
+    case 'minimaxCli': return props.minimaxCli;
+    default: return { path: props.codexCliPath, model: props.codexCliModel };
+  }
+});
+function updateCliSettings(value: CliSettings) {
+  switch (backend.value) {
+    case 'antigravityCli': emit('update:antigravityCli', value); break;
+    case 'geminiCli': emit('update:geminiCli', value); break;
+    case 'minimaxCli': emit('update:minimaxCli', value); break;
+    default:
+      if (value.path !== cliPath.value) emit('update:codexCliPath', value.path);
+      if (value.model !== cliModel.value) emit('update:codexCliModel', value.model);
+  }
+}
+const cliPath = computed({
+  get: () => cliSettings.value?.path ?? '',
+  set: (value: string) => updateCliSettings({ path: value, model: cliModel.value }),
+});
+const cliModel = computed({
+  get: () => cliSettings.value?.model ?? '',
+  set: (value: string) => updateCliSettings({ path: cliPath.value, model: value }),
+});
+const providerOptions = computed(() => providers.filter(item => isChat.value || !['deepseek', 'minimax'].includes(item.value)));
 const savedKey = computed(() => props.saved.hasApiKey && normalizedEndpoint(draft.value.baseUrl) === normalizedEndpoint(props.saved.baseUrl));
 const backupProviderLabel = computed(() => providers.find(item => item.value === draft.value.provider)?.label ?? '自定义');
 const backupConfigured = computed(() => !draft.value.clearKey && !!draft.value.baseUrl.trim() && !!draft.value.model.trim() && (savedKey.value || !!draft.value.apiKey.trim()));
@@ -96,7 +159,7 @@ const cliPathOptions = computed(() => {
     value: item.path,
     label: item.path,
   }));
-  const current = props.codexCliPath?.trim();
+  const current = cliPath.value.trim();
   if (current && !items.some(item => item.value === current)) {
     items.unshift({ value: current, label: current });
   }
@@ -111,16 +174,17 @@ const cliModelOptions = computed<ModelOption[]>(() => {
   for (const id of cli.modelIds) {
     options.push({ value: id, label: id, badge: 'CLI' });
   }
-  const current = props.codexCliModel?.trim();
+  const current = cliModel.value.trim();
   if (current && !options.some(item => item.value === current)) {
     options.push({ value: current, label: current, badge: '自定义' });
   }
   return options;
 });
 
-const cliReady = computed(() => !!props.codexCliPath?.trim() && !!cli.info && !cli.inspectError);
+const cliReady = computed(() => !!cliPath.value.trim() && !!cli.info && !cli.inspectError);
 const cliLoggedIn = computed(() => {
   if (!cli.info) return false;
+  if (backend.value !== 'codexCli') return true;
   const status = cli.info.loginStatus.trim();
   if (!status) return false;
   return !/not logged|logged out|login required|unauthenticated|未登录/i.test(status);
@@ -150,17 +214,20 @@ watch(() => [draft.value.apiKey, draft.value.clearKey], () => {
 }, { flush: 'sync' });
 
 watch(backend, value => {
-  if (value === 'codexCli' && isTauri()) {
-    if (props.codexCliPath?.trim()) {
-      void inspectCli(props.codexCliPath.trim());
-    } else if (!cli.scanned) {
-      void scanCli();
-    }
+  if (value !== 'api') lastCli.value = value;
+  cliVersion++;
+  cliModelsVersion++;
+  cliTestVersion++;
+  Object.assign(cli, { scanning: false, candidates: [], info: null, inspectError: '', modelsRunning: false, modelsLoaded: false, modelIds: [], modelsError: '', manualModel: false, testing: false, testResult: '', testUsageText: '', testError: '' });
+  if (value !== 'api' && isTauri()) {
+    if (cliPath.value.trim()) void inspectCli(cliPath.value.trim());
+    else void scanCli();
   }
 }, { immediate: true });
 
-watch(() => [props.codexCliPath, props.codexCliModel], () => {
+watch([cliPath, cliModel], () => {
   cliTestVersion++;
+  cli.testing = false;
   cli.testResult = '';
   cli.testUsageText = '';
   cli.testError = '';
@@ -171,6 +238,11 @@ function chooseProvider(provider: string) {
   if (selected === draft.value.provider) return;
   cached[draft.value.provider] = { ...draft.value };
   draft.value = cached[selected] ?? createServiceDraft(props.kind, undefined, selected);
+}
+
+function chooseMiniMaxEndpoint(baseUrl: string) {
+  if (baseUrl === draft.value.baseUrl) return;
+  draft.value = { ...draft.value, baseUrl, apiKey: '', clearKey: false };
 }
 
 function switchBackend(next: ChatBackend) {
@@ -218,16 +290,15 @@ async function scanCli() {
   cli.scanning = true;
   cli.inspectError = '';
   try {
-    const found = await codexCliScan();
+    const found = await cliCommands.value.scan();
     if (version !== cliVersion) return;
     cli.candidates = found;
-    cli.scanned = true;
-    const current = props.codexCliPath?.trim();
+    const current = cliPath.value.trim();
     const matched = current ? found.find(item => item.path === current) : undefined;
     if (matched) {
       cli.info = matched;
     } else if (!current && found.length) {
-      emit('update:codexCliPath', found[0].path);
+      cliPath.value = found[0].path;
       cli.info = found[0];
     } else if (current) {
       await inspectCli(current);
@@ -252,14 +323,14 @@ async function inspectCli(path: string) {
   cli.scanning = true;
   cli.inspectError = '';
   try {
-    const info = await codexCliInspect(target);
+    const info = await cliCommands.value.inspect(target);
     if (version !== cliVersion) return;
     cli.info = info;
     if (!cli.candidates.some(item => item.path === info.path)) {
       cli.candidates = [info, ...cli.candidates];
     }
-    if (info.path !== props.codexCliPath) {
-      emit('update:codexCliPath', info.path);
+    if (info.path !== cliPath.value) {
+      cliPath.value = info.path;
     }
   } catch (error) {
     if (version === cliVersion) {
@@ -273,9 +344,10 @@ async function inspectCli(path: string) {
 
 async function pickCliFile() {
   try {
-    const selected = await chooseCodexCliFile();
-    if (!selected) return;
-    emit('update:codexCliPath', selected);
+    const selectedBackend = backend.value;
+    const selected = await cliCommands.value.pick();
+    if (!selected || selectedBackend !== backend.value) return;
+    cliPath.value = selected;
     await inspectCli(selected);
   } catch (error) {
     cli.inspectError = String(error);
@@ -284,18 +356,18 @@ async function pickCliFile() {
 
 function chooseCliCandidate(path: string) {
   if (!path) return;
-  emit('update:codexCliPath', path);
+  cliPath.value = path;
   void inspectCli(path);
 }
 
 async function fetchCliModels() {
-  const path = props.codexCliPath?.trim();
+  const path = cliPath.value.trim();
   if (!path || cli.modelsRunning) return;
   const version = ++cliModelsVersion;
   cli.modelsRunning = true;
   cli.modelsError = '';
   try {
-    const ids = await codexCliModels(path);
+    const ids = await cliCommands.value.models(path);
     if (version !== cliModelsVersion) return;
     cli.modelIds = ids;
     cli.modelsLoaded = true;
@@ -307,7 +379,7 @@ async function fetchCliModels() {
 }
 
 async function testCliArchive() {
-  const path = props.codexCliPath?.trim();
+  const path = cliPath.value.trim();
   if (!path || cli.testing) return;
   const version = ++cliTestVersion;
   cli.testing = true;
@@ -315,7 +387,7 @@ async function testCliArchive() {
   cli.testUsageText = '';
   cli.testError = '';
   try {
-    const res = await codexCliTest(path, props.codexCliModel ?? '');
+    const res = await cliCommands.value.test(path, cliModel.value);
     if (version !== cliTestVersion) return;
     cli.testResult = res;
     cli.testUsageText = '用量请查看归档统计';
@@ -327,14 +399,14 @@ async function testCliArchive() {
 }
 
 function openCliGuide() {
-  void openUrl('https://learn.chatgpt.com/docs/codex/cli').catch(error => {
+  void openUrl(cliCommands.value.guide).catch(error => {
     cli.inspectError = String(error);
   });
 }
 </script>
 
 <template>
-  <section class="model-service" :class="{ 'vector-service glass-surface': !isChat }" :data-testid="`${kind}-service`">
+  <section class="model-service" :class="isChat ? 'chat-model-service' : 'vector-service glass-surface'" :data-testid="`${kind}-service`">
     <header class="model-service-heading">
       <div class="model-service-title">
         <MessagesSquare v-if="isChat" :size="18" /><Layers2 v-else :size="18" />
@@ -351,12 +423,12 @@ function openCliGuide() {
         >API</button>
         <button
           type="button"
-          :class="{ active: backend === 'codexCli' }"
-          :aria-pressed="backend === 'codexCli'"
+          :class="{ active: backend !== 'api' }"
+          :aria-pressed="backend !== 'api'"
           :disabled="disabled"
           data-testid="chat-backend-codexCli"
-          @click="switchBackend('codexCli')"
-        ><Terminal :size="14" aria-hidden="true" />Codex CLI</button>
+          @click="switchBackend(lastCli)"
+        ><Terminal :size="14" aria-hidden="true" />CLI</button>
       </div>
     </header>
 
@@ -380,7 +452,7 @@ function openCliGuide() {
               <Braces v-if="provider.value === 'custom'" :size="17" />
               <img
                 v-else
-                :src="provider.value === 'openai' ? openaiMark : provider.value === 'aihubmix' ? aihubmixMark : deepseekMark"
+                :src="providerMarks[provider.value]"
                 :class="{ 'openai-provider-mark': provider.value === 'openai' }"
                 alt=""
                 width="17"
@@ -402,48 +474,54 @@ function openCliGuide() {
         />
       </div>
 
-      <label v-if="draft.provider === 'custom'" class="field base-field">服务地址
-        <input v-model="draft.baseUrl" type="url" required placeholder="https://llm.example.com/v1" spellcheck="false" :data-testid="`${kind}-base-url`" />
-      </label>
-
-      <div class="service-key">
-        <div class="model-label-row">
-          <label :for="`${kind}-api-key-input`" class="field-inline-label">API Key</label>
-          <button
-            type="button"
-            class="text-button guide-trigger"
-            :data-testid="`${kind}-key-guide`"
-            @click="emit('openGuide', draft.provider)"
-          >获取 API Key <ArrowUpRight :size="13" aria-hidden="true" /></button>
-        </div>
-        <span class="password-field">
-          <input
-            :id="`${kind}-api-key-input`"
-            v-model="draft.apiKey"
-            :type="showKey ? 'text' : 'password'"
-            autocomplete="new-password"
-            spellcheck="false"
-            :disabled="draft.clearKey"
-            :placeholder="savedKey && !draft.clearKey ? '••••••••••••••••' : '输入 API Key'"
-            :data-testid="`${kind}-api-key`"
-          />
-          <button
-            type="button"
-            class="key-visibility-btn"
-            :aria-label="showKey ? '隐藏 API Key' : '显示 API Key'"
-            :disabled="draft.clearKey"
-            @click="showKey = !showKey"
-          >
-            <Eye v-if="showKey" :size="16" aria-hidden="true" />
-            <EyeOff v-else :size="16" aria-hidden="true" />
-          </button>
-        </span>
-        <small class="model-hint">
-          {{ savedKey && !draft.clearKey ? 'API Key 已保存（密钥加密保存在此设备）' : '密钥加密保存在此设备。' }}
-        </small>
-        <label v-if="savedKey" class="clear-key">
-          <input v-model="draft.clearKey" type="checkbox" :data-testid="`${kind}-clear-key`" />移除已存密钥
+      <div class="connection-fields" :class="{ 'with-base-field': ['custom', 'minimax'].includes(draft.provider) }">
+        <label v-if="draft.provider === 'custom'" class="field base-field">服务地址
+          <input v-model="draft.baseUrl" type="url" required placeholder="https://llm.example.com/v1" spellcheck="false" :data-testid="`${kind}-base-url`" />
         </label>
+        <div v-else-if="draft.provider === 'minimax'" class="field base-field">
+          <span class="model-field-label">服务站点</span>
+          <AppSelect :model-value="normalizedEndpoint(draft.baseUrl)" :options="miniMaxEndpoints" :disabled="disabled" aria-label="MiniMax 服务站点" data-testid="minimax-region" @update:model-value="chooseMiniMaxEndpoint" />
+        </div>
+
+        <div class="service-key">
+          <div class="model-label-row">
+            <label :for="`${kind}-api-key-input`" class="field-inline-label">API Key</label>
+            <button
+              type="button"
+              class="text-button guide-trigger"
+              :data-testid="`${kind}-key-guide`"
+              @click="emit('openGuide', draft.provider)"
+            >获取 API Key <ArrowUpRight :size="13" aria-hidden="true" /></button>
+          </div>
+          <span class="password-field">
+            <input
+              :id="`${kind}-api-key-input`"
+              v-model="draft.apiKey"
+              :type="showKey ? 'text' : 'password'"
+              autocomplete="new-password"
+              spellcheck="false"
+              :disabled="draft.clearKey"
+              :placeholder="savedKey && !draft.clearKey ? '••••••••••••••••' : '输入 API Key'"
+              :data-testid="`${kind}-api-key`"
+            />
+            <button
+              type="button"
+              class="key-visibility-btn"
+              :aria-label="showKey ? '隐藏 API Key' : '显示 API Key'"
+              :disabled="draft.clearKey"
+              @click="showKey = !showKey"
+            >
+              <Eye v-if="showKey" :size="16" aria-hidden="true" />
+              <EyeOff v-else :size="16" aria-hidden="true" />
+            </button>
+          </span>
+          <div class="connection-note">
+            <small class="model-hint">{{ savedKey && !draft.clearKey ? 'API Key 已加密保存' : '密钥加密保存在此设备。' }}</small>
+            <label v-if="savedKey" class="clear-key">
+              <input v-model="draft.clearKey" type="checkbox" :data-testid="`${kind}-clear-key`" />移除已存密钥
+            </label>
+          </div>
+        </div>
       </div>
 
       <div class="field model-field">
@@ -522,59 +600,71 @@ function openCliGuide() {
     </fieldset>
 
     <fieldset v-else :disabled="disabled" class="codex-cli-fields" data-testid="codex-cli-panel">
-      <legend class="sr-only">Codex CLI 配置</legend>
-      <div class="field">
-        <label id="cli-path-label">CLI 程序</label>
-        <AppSelect
-          :model-value="codexCliPath ?? ''"
-          :options="cliPathOptions"
-          :disabled="disabled || cli.scanning || !cliPathOptions[0].value"
-          aria-labelledby="cli-path-label"
-          data-testid="codex-cli-path-select"
-          @update:model-value="chooseCliCandidate"
-        />
-        <div class="cli-action-row">
-          <button type="button" class="button" :disabled="cli.scanning || disabled" data-testid="codex-cli-scan" @click="scanCli">
-            <Scan :size="15" :class="{ spinning: cli.scanning }" />{{ cli.scanning ? '扫描中…' : '重新扫描' }}
-          </button>
-          <button type="button" class="button" :disabled="cli.scanning || disabled" data-testid="codex-cli-pick" @click="pickCliFile">
-            <FolderOpen :size="15" />选择文件
-          </button>
-          <button type="button" class="text-button cli-install-link" @click="openCliGuide">
-            安装指南 <ArrowUpRight :size="13" aria-hidden="true" />
+      <legend class="sr-only">CLI 配置</legend>
+      <div class="provider-field">
+        <span id="cli-provider-label" class="model-field-label">服务提供商</span>
+        <div class="provider-choices" role="group" aria-labelledby="cli-provider-label">
+          <button v-for="provider in cliProviders" :key="provider.id" type="button" class="provider-choice"
+            :class="{ selected: backend === provider.backend }" :aria-pressed="backend === provider.backend"
+            :title="provider.name" :data-testid="`cli-provider-${provider.id}`" @click="switchBackend(provider.backend)">
+            <span class="provider-choice-title">
+              <img :src="provider.mark" alt="" width="20" height="20" /><strong>{{ provider.label }}</strong>
+              <Check v-if="backend === provider.backend" :size="14" class="provider-check" aria-hidden="true" />
+            </span>
           </button>
         </div>
       </div>
+      <div class="connection-fields">
+        <div class="field cli-program">
+          <div class="model-label-row">
+            <label id="cli-path-label">CLI 程序</label>
+            <button type="button" class="text-button cli-install-link" @click="openCliGuide">
+              安装指南 <ArrowUpRight :size="13" aria-hidden="true" />
+            </button>
+          </div>
+          <div class="cli-action-row">
+            <AppSelect :model-value="cliPath" :options="cliPathOptions"
+              :disabled="disabled || cli.scanning || !cliPathOptions[0].value" aria-labelledby="cli-path-label"
+              data-testid="codex-cli-path-select" @update:model-value="chooseCliCandidate" />
+            <button type="button" class="icon-button" :disabled="cli.scanning || disabled" aria-label="重新扫描" title="重新扫描" data-testid="codex-cli-scan" @click="scanCli">
+              <Scan :size="16" :class="{ spinning: cli.scanning }" />
+            </button>
+            <button type="button" class="icon-button" :disabled="cli.scanning || disabled" aria-label="选择 CLI 文件" title="选择 CLI 文件" data-testid="codex-cli-pick" @click="pickCliFile">
+              <FolderOpen :size="16" />
+            </button>
+          </div>
 
-      <div
-        class="cli-status-banner"
-        :class="{ ok: cliReady && cliLoggedIn, warn: !cliReady || !cliLoggedIn }"
-        role="status"
-        data-testid="codex-cli-status"
-      >
-        <CircleCheck v-if="cliReady && cliLoggedIn" :size="18" aria-hidden="true" />
-        <CircleAlert v-else :size="18" aria-hidden="true" />
-        <div>
-          <template v-if="cli.scanning">
-            <strong>正在检查独立 Codex CLI</strong>
-            <p>仅检查独立安装程序，不借用桌面客户端内置 CLI。</p>
-          </template>
-          <template v-else-if="cli.inspectError">
-            <strong>CLI 不可用</strong>
-            <p>{{ cli.inspectError }}</p>
-          </template>
-          <template v-else-if="!cliReady">
-            <strong>未检测到独立 Codex CLI</strong>
-            <p>安装后重新扫描，或手动选择程序。</p>
-          </template>
-          <template v-else-if="!cliLoggedIn">
-            <strong>未登录</strong>
-            <p>{{ cli.info?.loginStatus || '请先在终端登录 Codex CLI' }} · {{ cli.info?.version }}</p>
-          </template>
-          <template v-else>
-            <strong>已登录</strong>
-            <p>{{ cli.info?.loginStatus }} · {{ cli.info?.version }}</p>
-          </template>
+          <div
+            class="cli-status-banner"
+            :class="{ ok: cliReady && cliLoggedIn, warn: !cliReady || !cliLoggedIn }"
+            role="status"
+            data-testid="codex-cli-status"
+          >
+            <CircleCheck v-if="cliReady && cliLoggedIn" :size="18" aria-hidden="true" />
+            <CircleAlert v-else :size="18" aria-hidden="true" />
+            <div>
+              <template v-if="cli.scanning">
+                <strong>正在检查 {{ cliName }}</strong>
+              </template>
+              <template v-else-if="cli.inspectError">
+                <strong>CLI 不可用</strong>
+                <p>{{ cli.inspectError }}</p>
+              </template>
+              <strong v-else-if="!cliReady">未检测到 {{ cliName }}</strong>
+              <template v-else-if="backend !== 'codexCli'">
+                <strong>{{ cli.info?.version }}</strong>
+                <p>{{ cli.info?.loginStatus }}</p>
+              </template>
+              <template v-else-if="!cliLoggedIn">
+                <strong>未登录</strong>
+                <p>{{ cli.info?.loginStatus || '请先在终端登录 Codex CLI' }} · {{ cli.info?.version }}</p>
+              </template>
+              <template v-else>
+                <strong>已登录</strong>
+                <p>{{ cli.info?.loginStatus }} · {{ cli.info?.version }}</p>
+              </template>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -582,10 +672,9 @@ function openCliGuide() {
         <div class="model-label-row">
           <label id="cli-model-label">模型</label>
           <button
-            v-if="cliReady"
             type="button"
             class="text-button"
-            :disabled="cli.modelsRunning || disabled"
+            :disabled="cli.modelsRunning || !cliReady || disabled"
             data-testid="codex-cli-fetch-models"
             @click="fetchCliModels"
           >
@@ -594,25 +683,25 @@ function openCliGuide() {
         </div>
         <template v-if="!cli.manualModel">
           <ModelCombobox
-            :model-value="codexCliModel ?? ''"
+            :model-value="cliModel"
             :options="cliModelOptions"
             :disabled="disabled || !cliReady"
             placeholder="等待 CLI 就绪"
             aria-labelledby="cli-model-label"
             data-testid="codex-cli-model"
-            @update:model-value="emit('update:codexCliModel', $event)"
+            @update:model-value="cliModel = $event"
           />
         </template>
         <label v-else class="manual-model">模型 ID
           <input
-            :value="codexCliModel ?? ''"
+            :value="cliModel"
             placeholder="留空表示跟随 CLI 配置"
             spellcheck="false"
             data-testid="codex-cli-manual-model"
-            @input="emit('update:codexCliModel', ($event.target as HTMLInputElement).value)"
+            @input="cliModel = ($event.target as HTMLInputElement).value"
           />
         </label>
-        <div v-if="cliReady" class="model-status-row">
+        <div class="model-status-row">
           <span v-if="cli.modelsError" class="model-status-error" role="alert">{{ cli.modelsError }}（保留已选项）</span>
           <span v-else-if="cli.modelsLoaded" class="model-status-text" role="status">
             {{ cli.modelIds.length ? `已加载 ${cli.modelIds.length} 个 CLI 模型` : 'CLI 未返回模型列表，可跟随默认配置或手填' }}
@@ -620,51 +709,44 @@ function openCliGuide() {
           <button
             type="button"
             class="text-button manual-toggle"
+            :disabled="!cliReady"
             @click="cli.manualModel = !cli.manualModel"
-          >{{ cli.manualModel ? '从列表选择' : '手动指定模型 ID' }}</button>
-        </div>
-      </div>
-
-      <div class="cli-backup-section">
-        <div class="cli-backup-head">
-          <h3>API 兜底</h3>
-          <span class="backup-pill" :class="{ active: backupConfigured }">{{ backupConfigured ? '已开启' : '未配置' }}</span>
-        </div>
-        <div class="cli-backup-card">
-          <span>{{ backupProviderLabel }} · {{ draft.model || '未选择模型' }}</span>
-          <button type="button" class="button" data-testid="configure-backup-api" @click="switchBackend('api')">配置备用 API</button>
+          >{{ cli.manualModel ? '从列表选择' : '手动输入模型 ID' }}</button>
         </div>
       </div>
 
       <footer class="model-service-footer cli-footer">
-        <template v-if="!cliReady">
-          <span class="cli-fallback-note" data-testid="codex-cli-fallback-note"><i />{{ backupConfigured ? 'CLI 不可用时可使用备用 API' : '未配置备用 API，暂无法自动兜底' }}</span>
-          <button type="button" class="button" data-testid="switch-back-to-api" @click="switchBackend('api')">切换回 API 模式</button>
-        </template>
-        <template v-else>
-          <span v-if="cli.testResult" class="test-pass-pill" role="status" data-testid="codex-cli-test-result">
-            <Check :size="13" />{{ cli.testResult }}
-          </span>
-          <span v-else-if="!cli.testError" class="model-hint inline-hint">{{ cli.testing ? '正在测试归档…' : '尚未测试归档' }}</span>
-          <div class="cli-footer-actions">
-            <button type="button" class="button" :disabled="cli.scanning || disabled" data-testid="codex-cli-check-login" @click="inspectCli(codexCliPath ?? '')">
-              <UserRoundCheck :size="15" />检查登录
-            </button>
-            <button type="button" class="button" :disabled="cli.testing || !cliLoggedIn || disabled" data-testid="codex-cli-test" @click="testCliArchive">
-              <RefreshCw v-if="cli.testing" :size="15" class="spinning" /><PlugZap v-else :size="15" />
-              {{ cli.testing ? '测试中…' : '测试归档' }}
-            </button>
-          </div>
-        </template>
+        <div class="cli-footer-actions">
+          <button type="button" class="button" :disabled="cli.testing || !cliReady || !cliLoggedIn || disabled" data-testid="codex-cli-test" @click="testCliArchive">
+            <RefreshCw v-if="cli.testing" :size="15" class="spinning" /><PlugZap v-else :size="16" />
+            {{ cli.testing ? '正在测试…' : '测试所选模型' }}
+          </button>
+          <button v-if="cliReady" type="button" class="text-button" :disabled="cli.scanning || disabled" data-testid="codex-cli-check-login" @click="inspectCli(cliPath)">
+            <UserRoundCheck :size="15" />{{ backend === 'codexCli' ? '检查登录' : '检查版本' }}
+          </button>
+        </div>
+        <span v-if="cli.testResult" class="test-pass-pill" role="status" data-testid="codex-cli-test-result">
+          <Check :size="13" />{{ cli.testResult }}
+        </span>
+        <span v-else-if="!cli.testError && !cli.testing" class="model-hint inline-hint">尚未测试</span>
       </footer>
       <p v-if="cli.testUsageText" class="connection-usage" data-testid="codex-cli-test-usage">{{ cli.testUsageText }}</p>
       <p v-if="cli.testError" class="inline-error" role="alert" data-testid="codex-cli-test-error">{{ cli.testError }}</p>
+      <div class="cli-backup-card">
+        <div>
+          <strong>API 兜底</strong>
+          <span v-if="!cliReady" class="model-hint" data-testid="codex-cli-fallback-note">{{ backupConfigured ? 'CLI 不可用时可使用备用 API' : '未配置备用 API，暂无法自动兜底' }}</span>
+          <span v-else class="model-hint">{{ backupConfigured ? `${backupProviderLabel} · ${draft.model}` : '未配置' }}</span>
+        </div>
+        <button type="button" class="text-button guide-trigger" data-testid="configure-backup-api" @click="switchBackend('api')">配置备用 API</button>
+      </div>
     </fieldset>
   </section>
 </template>
 
 <style scoped>
 .model-service { min-width: 0; }
+.chat-model-service { container-type: inline-size; }
 .model-service-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-height: 40px; }
 .model-service-title { display: flex; align-items: center; gap: 10px; }
 .model-service-title > svg { flex-shrink: 0; color: var(--accent-text); }
@@ -700,22 +782,30 @@ function openCliGuide() {
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .model-field-label, .model-service .field, .field-inline-label { color: var(--fg); font-size: var(--font-size-label); font-weight: 550; }
 .model-field-label { display: block; margin-bottom: 8px; }
-.provider-choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.provider-choice { min-width: 0; min-height: 40px; padding: 8px 10px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.provider-choices { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+@container (min-width: 591px) {
+  .codex-cli-fields .provider-choices { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.provider-choice { min-width: 0; min-height: 44px; padding: 5px 9px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .provider-choice:hover { border-color: var(--accent-line); background: var(--soft); }
 .provider-choice.selected { border-color: var(--accent); background: var(--soft); }
 .provider-choice-title { display: flex; align-items: center; gap: 7px; }
-.provider-choice-title strong { font-size: var(--font-size-body); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-choice-title strong { min-width: 0; font-size: var(--font-size-body); font-weight: 550; line-height: 1.2; overflow-wrap: anywhere; }
 .provider-choice-title > img, .provider-choice-title > svg { flex-shrink: 0; }
 :global(html[style*="color-scheme: dark"] .openai-provider-mark) { filter: invert(1); }
 .provider-choice-title > svg { color: var(--muted); }
 .provider-check { margin-left: auto; color: var(--accent-text) !important; }
 .model-service .field, .service-key { margin-top: 18px; }
 .model-service .field { display: flex; flex-direction: column; gap: 8px; }
+.chat-model-service .connection-fields { display: grid; margin-top: 18px; gap: 12px; }
+.chat-model-service .connection-fields.with-base-field { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.chat-model-service .connection-fields > * { margin-top: 0; }
+.chat-model-service .base-field .model-field-label { min-height: 20px; margin-bottom: 0; }
+.connection-note { min-height: 20px; display: flex; align-items: center; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
 .model-label-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 20px; }
 .model-label-row .text-button { padding: 2px 4px; font-size: var(--font-size-label); color: var(--accent-text); }
 .model-service :deep(.app-select) { width: 100%; min-height: 38px; height: 38px; padding: 7px 12px; font-size: var(--font-size-body); font-weight: 400; border-radius: 10px; }
-.model-service .field input, .service-key input { height: 38px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; background: var(--bg); color: var(--fg); font-size: var(--font-size-body); font-weight: 400; width: 100%; }
+.model-service .field input:not([type=checkbox]):not([type=radio]), .service-key input:not([type=checkbox]):not([type=radio]) { height: 38px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; background: var(--bg); color: var(--fg); font-size: var(--font-size-body); font-weight: 400; width: 100%; }
 .service-key { min-width: 0; display: grid; gap: 8px; }
 .model-service input[type=url], .manual-model input { font-family: Menlo, Consolas, monospace; font-size: 12px; }
 .password-field { display: flex; align-items: center; position: relative; }
@@ -725,7 +815,8 @@ function openCliGuide() {
   background: transparent; color: var(--muted); display: grid; place-items: center;
 }
 .key-visibility-btn:hover:not(:disabled) { color: var(--fg); background: var(--side); }
-.model-service .clear-key { margin-top: 2px; }
+.model-service .clear-key { margin-top: 2px; justify-self: start; }
+.model-service .clear-key input { margin: 0; }
 .manual-model { display: grid; gap: 8px; font-size: var(--font-size-label); font-weight: 400; color: var(--muted); margin-top: 2px; }
 .model-hint { font-size: 11.5px; line-height: 1.5; font-weight: 400; color: var(--muted); }
 .inline-hint { margin: 0; }
@@ -741,50 +832,33 @@ function openCliGuide() {
   color: var(--success); font-size: 12px; font-weight: 550;
 }
 .vector-service { border-radius: var(--radius-panel); padding: 24px; }
-.cli-action-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
-.cli-install-link { margin-left: auto; color: var(--accent-text); font-size: 12px; padding: 4px 6px; }
+.cli-action-row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+.cli-action-row > .icon-button { width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .cli-status-banner {
-  display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; margin-top: 16px;
-  border-radius: 12px; border: 1px solid var(--line); background: var(--side);
+  display: flex; align-items: flex-start; gap: 6px; min-height: 20px; font-size: 11.5px; line-height: 1.5;
 }
-.cli-status-banner.ok {
-  background: color-mix(in srgb, var(--bg), var(--success) 9%);
-  border-color: color-mix(in srgb, var(--line), var(--success) 35%);
-  color: var(--success);
-}
-.cli-status-banner.warn {
-  background: var(--warning-soft);
-  border-color: var(--warning-line);
-  color: var(--warning);
-}
-.cli-status-banner > svg { flex-shrink: 0; margin-top: 2px; }
-.cli-status-banner strong { display: block; font-size: 13.5px; font-weight: 600; margin-bottom: 3px; }
-.cli-status-banner p { font-size: 12px; line-height: 1.5; opacity: 0.92; overflow-wrap: anywhere; }
-.cli-backup-section { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
-.cli-backup-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.cli-backup-head h3 { font-size: 15px; font-weight: 600; }
-.backup-pill {
-  padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 550;
-  background: var(--side); border: 1px solid var(--line); color: var(--muted);
-}
-.backup-pill.active {
-  background: color-mix(in srgb, var(--bg), var(--success) 12%);
-  border-color: color-mix(in srgb, var(--line), var(--success) 35%);
-  color: var(--success);
-}
+.cli-status-banner.ok { color: var(--success); }
+.cli-status-banner.warn { color: var(--warning); }
+.cli-status-banner > svg { flex-shrink: 0; width: 14px; height: 14px; margin-top: 1px; }
+.cli-status-banner > div { min-width: 0; }
+.cli-status-banner p { display: inline; margin: 0 0 0 6px; color: var(--muted); overflow-wrap: anywhere; }
 .cli-backup-card {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--side);
+  display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap;
+  margin-top: 14px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--side);
 }
-.cli-backup-card > span { font-size: 13.5px; font-weight: 500; }
-.cli-fallback-note { display: inline-flex; align-items: center; gap: 8px; color: var(--warning); font-size: 13px; font-weight: 550; }
-.cli-fallback-note i { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); }
-.cli-footer-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
-@media (max-width: 1180px) and (min-width: 701px) {
-  .provider-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cli-backup-card > div, .cli-footer-actions { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.cli-backup-card strong { font-size: var(--font-size-label); font-weight: 550; }
+@container (max-width: 760px) {
+  .provider-check { display: none; }
 }
-@media (max-width: 700px) {
-  .provider-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+@container (max-width: 590px) {
+  .provider-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 330px) {
+  .provider-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(44px, auto)); }
+  .chat-model-service .connection-fields.with-base-field { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1100px) {
   .vector-service { padding: 18px; }
 }
 </style>

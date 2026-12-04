@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { ArchiveStatus, ClientSource, MemorySummary } from '../types';
+import type { ArchiveStatus, ArchiveSource, MemorySummary } from '../types';
 import ArchivePanel from './ArchivePanel.vue';
 import UsagePanel from './UsagePanel.vue';
-defineProps<{ modelValue: 'usage' | 'archive'; status: ArchiveStatus | null; memories: MemorySummary[]; readError: string; retrying: boolean; archiveSources?: ClientSource[] }>();
+defineProps<{ modelValue: 'usage' | 'archive'; status: ArchiveStatus | null; memories: MemorySummary[]; readError: string; retrying: boolean; archiveSources?: ArchiveSource[] }>();
 const emit = defineEmits<{ 'update:modelValue': [value: 'usage' | 'archive']; retry: []; settings: []; openMemory: [id: string] }>();
 </script>
 

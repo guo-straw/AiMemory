@@ -63,6 +63,7 @@ async fn real_chat_extraction() {
         repository_name: "frontend-web".into(),
         user_text: "技术决定：导出进度每两秒轮询一次，任务进入终态后停止。".into(),
         assistant_text: "已确认，离开导出页时清理轮询计时器。".into(),
+        codex_surface: None,
         submission_receipt: None,
         claim_receipts: Vec::new(),
         session_path: "/example/session.jsonl".into(),

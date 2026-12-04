@@ -9,6 +9,11 @@ pub mod harness;
 mod integration_tests;
 pub mod mcp;
 mod mcp_connection;
+mod minimax_cli;
+mod gemini_cli;
+mod antigravity_cli;
+mod antigravity_sessions;
+mod external_sessions;
 mod mcp_http;
 mod memory_markdown;
 pub mod model_api;
@@ -99,6 +104,73 @@ async fn codex_cli_models(path: String) -> Result<Vec<String>, String> {
 #[tauri::command]
 async fn codex_cli_test(path: String, model: String, state: State<'_, AppState>) -> Result<String, String> {
     let result = tauri::async_runtime::spawn_blocking(move || codex_cli::test(&path, &model)).await.map_err(|e| e.to_string())?;
+    record_cli_test(result, &state)
+}
+
+#[tauri::command]
+async fn minimax_cli_scan() -> Result<Vec<codex_cli::CliInfo>, String> {
+    tauri::async_runtime::spawn_blocking(minimax_cli::scan).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn minimax_cli_inspect(path: String) -> Result<codex_cli::CliInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || minimax_cli::inspect(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn minimax_cli_models(path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || minimax_cli::models(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn minimax_cli_test(path: String, model: String, state: State<'_, AppState>) -> Result<String, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || minimax_cli::test(&path, &model)).await.map_err(|e| e.to_string())?;
+    record_cli_test(result, &state)
+}
+
+#[tauri::command]
+async fn gemini_cli_scan() -> Result<Vec<codex_cli::CliInfo>, String> {
+    tauri::async_runtime::spawn_blocking(gemini_cli::scan).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn gemini_cli_inspect(path: String) -> Result<codex_cli::CliInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || gemini_cli::inspect(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn gemini_cli_models(path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || gemini_cli::models(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn gemini_cli_test(path: String, model: String, state: State<'_, AppState>) -> Result<String, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || gemini_cli::test(&path, &model)).await.map_err(|e| e.to_string())?;
+    record_cli_test(result, &state)
+}
+
+#[tauri::command]
+async fn antigravity_cli_scan() -> Result<Vec<codex_cli::CliInfo>, String> {
+    tauri::async_runtime::spawn_blocking(antigravity_cli::scan).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn antigravity_cli_inspect(path: String) -> Result<codex_cli::CliInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || antigravity_cli::inspect(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn antigravity_cli_models(path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || antigravity_cli::models(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn antigravity_cli_test(path: String, model: String, state: State<'_, AppState>) -> Result<String, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || antigravity_cli::test(&path, &model)).await.map_err(|e| e.to_string())?;
+    record_cli_test(result, &state)
+}
+
+fn record_cli_test(result: codex_cli::CliTestResult, state: &AppState) -> Result<String, String> {
     if let Some(root) = state.workspace_root()? { state.with_workspace(&root, |_, pipeline| pipeline.record_test_usage("cli", result.usage.as_ref()))?; }
     if result.success { Ok(result.message) } else { Err(result.message) }
 }
@@ -152,6 +224,12 @@ async fn repository_add(
         .as_mut()
         .ok_or("请先打开记忆库")?
         .add_repository(input)
+}
+
+#[tauri::command]
+async fn repository_link_checkout(id: String, path: String, state: State<'_, AppState>) -> Result<Repository, String> {
+    let mut vault = state.vault.lock().map_err(|e| e.to_string())?;
+    vault.as_mut().ok_or("请先打开记忆库")?.link_repository_checkout(&id, &path)
 }
 
 #[tauri::command]
@@ -251,6 +329,48 @@ async fn mcp_info(state: State<'_, AppState>) -> Result<mcp_connection::McpInfo,
     ))
 }
 
+#[cfg(target_os = "macos")]
+pub use mcp_connection::gemini_stdio::run as run_gemini_mcp;
+
+#[tauri::command]
+async fn gemini_desktop_mcp_command(
+    runtime: State<'_, mcp_http::HttpRuntime>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = runtime.0.lock().await.status().await?;
+        let command = mcp_connection::gemini_stdio::launch_command(&std::env::current_exe().map_err(|e| e.to_string())?, &status.url)?;
+        Ok(Some(command))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = runtime;
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn gemini_desktop_export_launcher(
+    folder: String,
+    runtime: State<'_, mcp_http::HttpRuntime>,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = runtime.0.lock().await.status().await?;
+        let path = tauri::async_runtime::spawn_blocking(move || {
+            mcp_connection::gemini_stdio::export_launcher(Path::new(&folder))
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        mcp_connection::gemini_stdio::launch_command(&path, &status.url)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (folder, runtime);
+        Err("Gemini 本地 MCP 启动程序仅支持 macOS".into())
+    }
+}
+
 #[tauri::command]
 async fn mcp_http_status(
     runtime: State<'_, mcp_http::HttpRuntime>,
@@ -271,6 +391,25 @@ async fn mcp_http_stop(
     runtime: State<'_, mcp_http::HttpRuntime>,
 ) -> Result<mcp_http::HttpStatus, String> {
     runtime.0.lock().await.stop().await
+}
+
+#[tauri::command]
+async fn mcp_config_preview(
+    target: mcp_connection::setup::Target,
+    runtime: State<'_, mcp_http::HttpRuntime>,
+) -> Result<mcp_connection::setup::Preview, String> {
+    let status = runtime.0.lock().await.status().await?;
+    mcp_connection::setup::preview(&target, &status.url)
+}
+
+#[tauri::command]
+async fn mcp_config_apply(
+    target: mcp_connection::setup::Target,
+    revision: String,
+    runtime: State<'_, mcp_http::HttpRuntime>,
+) -> Result<mcp_connection::setup::Preview, String> {
+    let status = runtime.0.lock().await.status().await?;
+    mcp_connection::setup::apply(&target, &status.url, &revision)
 }
 
 #[tauri::command]
@@ -855,7 +994,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             codex_cli_scan, codex_cli_inspect, codex_cli_models, codex_cli_test, write_mcp_rules, check_mcp_rules,
-            topics::topic_list, topics::topic_read, topics::topic_save, topics::topic_member_read, topics::topic_task_prepare, topics::topic_task_list, topics::topic_task_claim, topics::topic_task_submit, topics::topic_task_apply, topics::topic_context, topics::topic_draft_list, topics::topic_draft_apply,
+            minimax_cli_scan, minimax_cli_inspect, minimax_cli_models, minimax_cli_test,
+            gemini_cli_scan, gemini_cli_inspect, gemini_cli_models, gemini_cli_test,
+            antigravity_cli_scan, antigravity_cli_inspect, antigravity_cli_models, antigravity_cli_test,
+            mcp_config_preview, mcp_config_apply, gemini_desktop_mcp_command, gemini_desktop_export_launcher,
+            topics::topic_list, topics::topic_read, topics::topic_save, topics::topic_member_read, topics::topic_task_prepare, topics::topic_batch, topics::topic_task_list, topics::topic_task_claim, topics::topic_task_submit, topics::topic_task_apply, topics::topic_context, topics::topic_draft_list, topics::topic_draft_apply,
             usage::usage_scan,
             usage::usage_overview,
             usage::usage_sessions,
@@ -873,6 +1016,7 @@ pub fn run() {
             workspace_migrate,
             workspace_refresh,
             repository_add,
+            repository_link_checkout,
             repository_update,
             repository_delete,
             memory_search,

@@ -130,6 +130,8 @@ fn list_sections_request(
             if sources.is_empty() {
                 sources.push(EvidenceSource {
                     source_id: "legacy-section".into(),
+                    client: None,
+                    completed_at: None,
                     session_id: String::new(),
                     turn_id: String::new(),
                     message_role: None,
@@ -214,6 +216,8 @@ pub fn read_memory(vault: &Vault, request: ReadMemoryRequest) -> Result<ReadMemo
                 );
                 evidence = Some(EvidenceSource {
                     source_id: source_id.clone(),
+                    client: None,
+                    completed_at: None,
                     session_id: String::new(),
                     turn_id: String::new(),
                     message_role: None,

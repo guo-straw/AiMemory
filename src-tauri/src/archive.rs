@@ -1,7 +1,7 @@
 use crate::{
     codex::{self, CodexTurn, RolloutCursor},
     config::{AppConfig, ServiceConfig, ServiceCredentials, ServiceKind, ServiceProvider},
-    harness,
+    harness, external_sessions,
     model_api::{self, ArchiveTopic},
     pipeline::{EmbeddingJob, Pipeline},
     AppState,
@@ -24,6 +24,7 @@ struct ChatJob {
     topics: Vec<ArchiveTopic>,
     chat_ready: bool,
     cli_backend: bool,
+    cli_provider: String,
     credentials: Result<ServiceCredentials, String>,
     cli: Option<(String, String)>,
     embedding_key: String,
@@ -49,9 +50,9 @@ impl WorkspaceAccess for AppState {
 }
 
 fn service_ready(service: &ServiceConfig) -> bool {
-    let builtin = matches!(service.provider, Some(ServiceProvider::Openai | ServiceProvider::Deepseek | ServiceProvider::Aihubmix))
+    let builtin = matches!(service.provider, Some(ServiceProvider::Openai | ServiceProvider::Deepseek | ServiceProvider::Minimax | ServiceProvider::Aihubmix))
         || matches!(url::Url::parse(&service.base_url).ok().and_then(|url| url.host_str().map(str::to_string)).as_deref(),
-            Some("api.openai.com" | "api.deepseek.com" | "aihubmix.com"));
+            Some("api.openai.com" | "api.deepseek.com" | "aihubmix.com" | "api.minimax.cn" | "api.minimax.io" | "api.minimaxi.com"));
     service.has_api_key || !builtin
 }
 
@@ -70,12 +71,14 @@ pub fn embedding_key(service: &ServiceConfig) -> String {
 pub enum SourceBaseline {
     Codex(String, Vec<(PathBuf, RolloutCursor)>),
     Harness(String, Vec<(PathBuf, harness::Cursor)>),
+    External(&'static str),
 }
 
 impl SourceBaseline {
     pub fn apply(&self, pipeline: &mut Pipeline, enabled_at: &str) -> Result<(), String> {
         match self {
             Self::Codex(directory, cursors) => pipeline.baseline(directory, enabled_at, cursors),
+            Self::External(source) => pipeline.set_meta(&external_sessions::source_key(source), enabled_at),
             Self::Harness(directory, cursors) => {
                 pipeline.baseline_harness(directory, enabled_at, cursors)
             }
@@ -88,13 +91,18 @@ pub fn collect_activations(
     next: &AppConfig,
 ) -> Result<Vec<SourceBaseline>, String> {
     let mut baselines = Vec::new();
-    if next.archives("codex")
-        && (!previous.archives("codex") || previous.codex_directory != next.codex_directory)
-    {
+    let reset_codex = next.archives_codex_logs()
+        && (!previous.archives_codex_logs() || previous.codex_directory != next.codex_directory);
+    if reset_codex {
         baselines.push(SourceBaseline::Codex(
             next.codex_directory.clone(),
             collect_baseline(&next.codex_directory)?,
         ));
+    }
+    for source in ["codex-cli", "codex-app"] {
+        if !reset_codex && next.archives(source) && !previous.archives(source) {
+            baselines.push(SourceBaseline::External(source));
+        }
     }
     let harness_directory = harness::root_directory(Path::new(&next.harness_directory))
         .display()
@@ -108,20 +116,32 @@ pub fn collect_activations(
             collect_harness_baseline(&harness_directory)?,
         ));
     }
+    for (source, _) in external_sessions::SOURCES {
+        if next.archives(source) && !previous.archives(source) {
+            baselines.push(SourceBaseline::External(source));
+        }
+    }
     Ok(baselines)
 }
 
 pub fn started_at(pipeline: &Pipeline, config: &AppConfig) -> Result<Option<String>, String> {
     let mut times = Vec::new();
-    for (source, key) in [("codex", "enabled_at"), ("harness", "harness_enabled_at")] {
+    for (source, key) in [("codex", "enabled_at"), ("codex-cli", "codex-cli_enabled_at"), ("codex-app", "codex-app_enabled_at"), ("harness", "harness_enabled_at")] {
         if config
             .archive_sources
             .iter()
             .any(|selected| selected == source)
         {
-            if let Some(time) = pipeline.meta(key)? {
+            let time = pipeline.meta(key)?;
+            let time = if matches!(source, "codex-cli" | "codex-app") { time.max(pipeline.meta("enabled_at")?) } else { time };
+            if let Some(time) = time {
                 times.push(time);
             }
+        }
+    }
+    for (source, _) in external_sessions::SOURCES {
+        if config.archive_sources.iter().any(|selected| selected == source) {
+            times.extend(pipeline.meta(&external_sessions::source_key(source))?);
         }
     }
     Ok(times.into_iter().min())
@@ -163,10 +183,16 @@ pub fn start(app: &AppHandle) {
             };
             match prepared {
                 Ok(Ok(Some(job))) => {
+                    let cli_extract: fn(&str, &str, &str) -> Result<crate::codex_cli::CliExtraction, crate::codex_cli::CliError> = match job.cli_provider.as_str() {
+                        "geminiCli" => crate::gemini_cli::extract,
+                        "antigravityCli" => crate::antigravity_cli::extract,
+                        "minimaxCli" => crate::minimax_cli::extract,
+                        _ => crate::codex_cli::extract,
+                    };
                     if let Err(error) = execute_chat_job_with(
                         &*chat_app.state::<AppState>(),
                         job,
-                        |path, model, prompt| crate::codex_cli::extract(path, model, prompt),
+                        cli_extract,
                     )
                     .await
                     {
@@ -225,6 +251,7 @@ where
         topics,
         chat_ready,
         cli_backend,
+        cli_provider: _,
         credentials,
         cli,
         embedding_key,
@@ -334,9 +361,14 @@ fn prepare_chat_from(
             return Err(error);
         }
     };
-    let cli_backend = config.chat_backend == "codexCli";
-    let cli = (cli_backend && !config.codex_cli_path.trim().is_empty())
-        .then(|| (config.codex_cli_path.clone(), config.codex_cli_model.clone()));
+    let cli_backend = config.chat_backend != "api";
+    let (path, model) = match config.chat_backend.as_str() {
+        "minimaxCli" => (&config.minimax_cli.path, &config.minimax_cli.model),
+        "geminiCli" => (&config.gemini_cli.path, &config.gemini_cli.model),
+        "antigravityCli" => (&config.antigravity_cli.path, &config.antigravity_cli.model),
+        _ => (&config.codex_cli_path, &config.codex_cli_model),
+    };
+    let cli = (cli_backend && !path.trim().is_empty()).then(|| (path.clone(), model.clone()));
     let ready = chat_ready(&config.chat);
     if cli.is_some() {
         pipeline.mark_cli_extracting(&turn.source_id)?;
@@ -357,6 +389,7 @@ fn prepare_chat_from(
         topics,
         chat_ready: ready,
         cli_backend,
+        cli_provider: config.chat_backend.clone(),
         credentials,
         cli,
         embedding_key: embedding_key(&config.embedding),
@@ -440,7 +473,7 @@ fn scan_claims(vault: &mut crate::storage::Vault, pipeline: &Pipeline, config: &
 
 fn scan(state: &AppState, root: &Path, config: &AppConfig) -> Vec<String> {
     let mut errors = Vec::new();
-    if config.archives("codex") {
+    if config.archives_codex_logs() {
         if let Err(error) = scan_codex(state, root, config) {
             errors.push(format!("Codex：{error}"));
         }
@@ -450,7 +483,45 @@ fn scan(state: &AppState, root: &Path, config: &AppConfig) -> Vec<String> {
             errors.push(format!("DeepSeek Harness：{error}"));
         }
     }
+    for (source, label) in external_sessions::SOURCES {
+        if config.archives(source) {
+            if let Err(error) = scan_external(state, root, config, source) {
+                errors.push(format!("{label}：{error}"));
+            }
+        }
+    }
     errors
+}
+
+fn scan_external(state: &AppState, root: &Path, config: &AppConfig, source: &str) -> Result<(), String> {
+    let key = external_sessions::source_key(source);
+    let cursor = format!("{source}_scan_cursor");
+    let (enabled_at, last_scan) = state.with_workspace(root, |_, pipeline| {
+        if let Some(time) = pipeline.meta(&key)? {
+            return Ok((time, pipeline.meta(&cursor)?));
+        }
+        let time = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        pipeline.set_meta(&key, &time)?;
+        Ok((time, None))
+    })?;
+    let since = enabled_at.parse().map_err(|error: chrono::ParseError| error.to_string())?;
+    let last_scan = last_scan.and_then(|time| time.parse::<chrono::DateTime<Utc>>().ok()).unwrap_or(since).max(since);
+    let scan_until = Utc::now() - chrono::Duration::seconds(2);
+    if scan_until <= last_scan {
+        return Ok(());
+    }
+    let mut turns = external_sessions::read(source, since, last_scan, scan_until)?;
+    let originals = (config.repository_mode == "folder").then(|| turns.clone());
+    apply_repository_mode(&mut turns, config);
+    state.with_workspace(root, |_, pipeline| {
+        if pipeline.meta(&key)?.as_deref() == Some(enabled_at.as_str()) {
+            if !turns.is_empty() {
+                pipeline.ingest_external(&turns, originals.as_deref())?;
+            }
+            pipeline.set_meta(&cursor, &scan_until.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))?;
+        }
+        Ok(())
+    })
 }
 
 fn scan_codex(state: &AppState, root: &Path, config: &AppConfig) -> Result<(), String> {
@@ -460,9 +531,11 @@ fn scan_codex(state: &AppState, root: &Path, config: &AppConfig) -> Result<(), S
     if !initialized {
         initialize_baseline(state, root, &config.codex_directory)?;
     }
-    let (enabled_at, cursors) = state.with_workspace(root, |_, pipeline| {
+    let (enabled_at, cli_enabled_at, app_enabled_at, cursors) = state.with_workspace(root, |_, pipeline| {
         Ok((
             pipeline.meta("enabled_at")?.ok_or("归档起点尚未建立")?,
+            pipeline.meta("codex-cli_enabled_at")?,
+            pipeline.meta("codex-app_enabled_at")?,
             pipeline.cursors()?,
         ))
     })?;
@@ -475,6 +548,15 @@ fn scan_codex(state: &AppState, root: &Path, config: &AppConfig) -> Result<(), S
             continue;
         }
         let mut batch = codex::read_rollout(&path, &cursor, &enabled_at)?;
+        batch.turns.retain(|turn| {
+            let surface = turn.codex_surface.unwrap_or(codex::CodexSurface::Unknown);
+            let surface_cutoff = match surface {
+                codex::CodexSurface::Cli => cli_enabled_at.as_deref(),
+                codex::CodexSurface::App => app_enabled_at.as_deref(),
+                codex::CodexSurface::Unknown => None,
+            };
+            config.archives(surface.source()) && surface_cutoff.is_none_or(|cutoff| turn.completed_at.as_str() >= cutoff)
+        });
         let originals = batch.turns.clone();
         apply_repository_mode(&mut batch.turns, config);
         state.with_workspace(root, |vault, pipeline| {

@@ -2,6 +2,7 @@ export interface Repository {
   id: string;
   name: string;
   remote: string;
+  root?: string;
   memoryCount: number;
 }
 
@@ -106,6 +107,8 @@ export type FileChange =
 
 export interface EvidenceSource {
   sourceId: string;
+  client?: ArchiveSource | null;
+  completedAt?: string | null;
   sessionId: string;
   turnId: string;
   messageRole: string | null;
@@ -139,8 +142,9 @@ export interface MemoryInput {
   source?: string | null;
 }
 
-export type ServiceProvider = 'openai' | 'deepseek' | 'aihubmix' | 'custom';
-export type ChatBackend = 'api' | 'codexCli';
+export type ServiceProvider = 'openai' | 'deepseek' | 'minimax' | 'aihubmix' | 'custom';
+export type ChatBackend = 'api' | 'codexCli' | 'minimaxCli' | 'geminiCli' | 'antigravityCli';
+export interface CliSettings { path: string; model: string }
 export type RepositoryMode = 'git' | 'folder';
 
 export interface FolderRoot {
@@ -183,20 +187,40 @@ export interface ServiceInput {
   apiKey?: string;
 }
 
-export type ClientSource = 'codex' | 'harness';
+export type ClientSource = 'codex' | 'codex-cli' | 'codex-app' | 'harness' | 'minimax' | 'gemini' | 'antigravity-cli' | 'antigravity-app';
+export type ArchiveSource = ClientSource;
+export type RuleClient = 'codex' | 'harness' | 'minimax' | 'antigravity';
+export type McpConfigClient = Exclude<RuleClient, 'harness'>;
+
+export interface McpConfigTarget {
+  client: McpConfigClient;
+  scope: RuleScope;
+  projectPath: string;
+}
+
+export interface McpConfigPreview {
+  path: string;
+  serverName: string;
+  snippet: string;
+  action: 'create' | 'append' | 'configured';
+  revision: string;
+}
 
 export interface AppSettings {
   chat: ServiceConfig;
   embedding: ServiceConfig;
   codexDirectory: string;
   harnessDirectory: string;
-  archiveSources: ClientSource[];
+  archiveSources: ArchiveSource[];
   archiveEnabled: boolean;
   archiveStartedAt: string | null;
   runInBackground: boolean;
   chatBackend?: ChatBackend;
   codexCliPath?: string;
   codexCliModel?: string;
+  minimaxCli?: CliSettings;
+  geminiCli?: CliSettings;
+  antigravityCli?: CliSettings;
   repositoryMode?: RepositoryMode;
   repositoryRoots?: FolderRoot[];
 }
@@ -206,12 +230,15 @@ export interface SettingsInput {
   embedding: ServiceInput;
   codexDirectory: string;
   harnessDirectory: string;
-  archiveSources: ClientSource[];
+  archiveSources: ArchiveSource[];
   archiveEnabled: boolean;
   runInBackground: boolean;
   chatBackend?: ChatBackend;
   codexCliPath?: string;
   codexCliModel?: string;
+  minimaxCli?: CliSettings;
+  geminiCli?: CliSettings;
+  antigravityCli?: CliSettings;
   repositoryMode?: RepositoryMode;
   repositoryRoots?: FolderRoot[];
 }
@@ -225,7 +252,7 @@ export interface ConnectionTest {
 }
 
 export interface ArchiveTurn {
-  client: ClientSource;
+  client: ArchiveSource;
   sourceId: string;
   repository: string;
   sessionId: string;

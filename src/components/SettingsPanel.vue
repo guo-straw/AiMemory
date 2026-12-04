@@ -3,13 +3,13 @@ import { displayPath } from '../paths';
 import { computed, reactive, ref, watch } from 'vue';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
-  Archive, Check, Clock3, Folder, FolderOpen, FolderPlus,
+  Check, Clock3, Folder, FolderOpen, FolderPlus,
   GitBranch, Pencil, Plus, RefreshCw, Trash2,
 } from 'lucide-vue-next';
 import { chooseCodexDirectory, chooseHarnessDirectory, chooseProjectDirectory } from '../api';
 import { createServiceDraft, serviceInput } from '../model-services';
 import type {
-  AppSettings, ArchiveStatus, ChatBackend, ClientSource, FolderRoot,
+  AppSettings, ArchiveStatus, ChatBackend, ArchiveSource, FolderRoot,
   Repository, RepositoryMode, ServiceProvider, SettingsInput, Workspace,
 } from '../types';
 import AppUpdate from './AppUpdate.vue';
@@ -36,7 +36,9 @@ const emit = defineEmits<{
   refresh: [];
   addRepository: [];
   repositoryMenu: [event: MouseEvent, repository: Repository];
+  repositoryLinked: [repository: Repository];
   openArchive: [];
+  openUsage: [];
 }>();
 
 const tab = ref('models');
@@ -47,7 +49,6 @@ const tabs = [
   { key: 'general', label: '通用' },
   { key: 'models', label: '模型服务' },
   { key: 'library', label: '记忆库与仓库' },
-  { key: 'archive', label: '自动归档' },
   { key: 'mcp', label: 'MCP 接入' },
   { key: 'theme', label: '主题与外观' },
   { key: 'transfer', label: '导入与导出' },
@@ -59,12 +60,15 @@ const draft = reactive({
   embedding: createServiceDraft('embedding'),
   codexDirectory: '',
   harnessDirectory: '',
-  archiveSources: ['codex'] as ClientSource[],
+  archiveSources: ['codex'] as ArchiveSource[],
   archiveEnabled: false,
   runInBackground: false,
   chatBackend: 'api' as ChatBackend,
   codexCliPath: '',
   codexCliModel: '',
+  minimaxCli: { path: '', model: '' },
+  geminiCli: { path: '', model: '' },
+  antigravityCli: { path: '', model: '' },
   repositoryMode: 'git' as RepositoryMode,
   repositoryRoots: [] as FolderRoot[],
 });
@@ -76,7 +80,7 @@ function chooseTab(key: string) {
 const directoryError = ref('');
 const initial = ref('');
 const dirty = computed(() => initial.value !== '' && JSON.stringify(draft) !== initial.value);
-const showSave = computed(() => ['models', 'archive'].includes(tab.value) || dirty.value);
+const showSave = computed(() => ['models', 'mcp'].includes(tab.value) || dirty.value);
 
 function reset() {
   const settings = props.settings;
@@ -91,6 +95,9 @@ function reset() {
   draft.chatBackend = settings.chatBackend ?? 'api';
   draft.codexCliPath = settings.codexCliPath ?? '';
   draft.codexCliModel = settings.codexCliModel ?? '';
+  draft.minimaxCli = settings.minimaxCli ? { ...settings.minimaxCli } : { path: '', model: '' };
+  draft.geminiCli = settings.geminiCli ? { ...settings.geminiCli } : { path: '', model: '' };
+  draft.antigravityCli = settings.antigravityCli ? { ...settings.antigravityCli } : { path: '', model: '' };
   draft.repositoryMode = settings.repositoryMode ?? 'git';
   draft.repositoryRoots = (settings.repositoryRoots ?? []).map(item => ({ id: item.id, path: item.path }));
   folderError.value = '';
@@ -112,15 +119,27 @@ function submit() {
     chatBackend: draft.chatBackend,
     codexCliPath: draft.codexCliPath,
     codexCliModel: draft.codexCliModel,
+    minimaxCli: draft.minimaxCli,
+    geminiCli: draft.geminiCli,
+    antigravityCli: draft.antigravityCli,
     repositoryMode: draft.repositoryMode,
     repositoryRoots: draft.repositoryRoots.map(item => ({ id: item.id, path: item.path })),
-  }, tab.value === 'archive' ? 'archive' : tab.value === 'library' ? 'library' : 'models');
+  }, tab.value === 'mcp' ? 'archive' : tab.value === 'library' ? 'library' : 'models');
 }
 
 function folderName(path: string) {
   const normalized = displayPath(path).replace(/[\\/]+$/, '');
   return normalized.split(/[\\/]/).pop() || normalized || '未命名文件夹';
 }
+
+const projectRepositories = computed(() => {
+  const repositories = new Map(props.workspace.repositories.filter(repo => repo.remote || repo.root).map(repo => [repo.id, repo]));
+  for (const { id, path } of props.settings?.repositoryRoots ?? []) {
+    const repo = repositories.get(id);
+    repositories.set(id, repo ? { ...repo, root: path } : { id, name: folderName(path), root: path, remote: '', memoryCount: 0 });
+  }
+  return [...repositories.values()];
+});
 
 async function addFolderRoot() {
   folderError.value = '';
@@ -231,7 +250,8 @@ defineExpose({ dirty, submit, reset, chooseTab });
       >{{ item.label }}</button>
     </nav>
 
-    <GeneralSettings v-if="tab === 'general'" :disabled="saving || loading || !!transferring" />
+    <GeneralSettings v-if="tab === 'general'" v-model:run-in-background="draft.runInBackground"
+      :disabled="saving || loading || !!transferring" :background-disabled="saving || loading || !!transferring || !settings" />
 
     <div v-if="settings" v-show="tab === 'models'" class="settings-content-grid">
       <ModelService
@@ -239,6 +259,9 @@ defineExpose({ dirty, submit, reset, chooseTab });
         v-model:chat-backend="draft.chatBackend"
         v-model:codex-cli-path="draft.codexCliPath"
         v-model:codex-cli-model="draft.codexCliModel"
+        v-model:minimax-cli="draft.minimaxCli"
+        v-model:gemini-cli="draft.geminiCli"
+        v-model:antigravity-cli="draft.antigravityCli"
         kind="chat"
         :saved="settings.chat"
         :disabled="saving || loading"
@@ -257,8 +280,9 @@ defineExpose({ dirty, submit, reset, chooseTab });
 
     <section v-show="tab === 'library'" class="settings-content-grid" data-testid="library-settings">
       <div class="settings-main-panel">
+        <header class="settings-section-title"><Folder :size="18" /><h2>记忆库与仓库</h2></header>
         <section v-if="settings" class="repository-mode-section" aria-labelledby="repo-mode-heading">
-          <h2 id="repo-mode-heading" class="section-heading">仓库依据</h2>
+          <h3 id="repo-mode-heading" class="section-heading">仓库依据</h3>
           <div class="repository-mode-cards" role="radiogroup" aria-labelledby="repo-mode-heading">
             <button
               type="button"
@@ -343,7 +367,7 @@ defineExpose({ dirty, submit, reset, chooseTab });
         </section>
 
         <div class="workspace-dir-block">
-          <header class="settings-section-title"><FolderOpen :size="18" /><h2>记忆库目录</h2></header>
+          <h3 class="section-heading">记忆库目录</h3>
           <p class="settings-path" data-testid="workspace-path">{{ displayPath(workspace.root) }}</p>
           <div class="settings-actions">
             <button type="button" class="button" :disabled="loading || saving" data-testid="migrate-workspace" @click="emit('chooseWorkspace')">
@@ -356,7 +380,7 @@ defineExpose({ dirty, submit, reset, chooseTab });
         </div>
 
         <div class="repository-heading">
-          <h2>{{ draft.repositoryMode === 'folder' ? '已有项目记忆' : 'Git 仓库' }}</h2>
+          <h3>{{ draft.repositoryMode === 'folder' ? '已有项目记忆' : 'Git 仓库' }}</h3>
           <button type="button" class="text-button" :disabled="loading || saving" @click="emit('addRepository')">
             <Plus :size="15" />接入仓库
           </button>
@@ -395,47 +419,36 @@ defineExpose({ dirty, submit, reset, chooseTab });
     <div v-if="tab === 'theme'" class="settings-embedded"><slot name="theme" :back="() => chooseTab('models')" /></div>
     <div v-if="tab === 'transfer'" class="settings-embedded"><slot name="transfer" :back="() => chooseTab('models')" /></div>
 
-    <section v-if="settings" v-show="tab === 'archive'" class="settings-content-grid" data-testid="archive-settings">
-      <div class="settings-main-panel">
-        <header class="settings-section-title"><Archive :size="18" /><h2>自动归档</h2></header>
-        <div class="settings-directory">
-          <div class="settings-field-heading"><h3>Codex 数据目录</h3><button type="button" class="text-button" :disabled="saving || loading" @click="pickCodexDirectory"><FolderOpen :size="15" />选择目录</button></div>
-          <p class="settings-path" data-testid="codex-directory">{{ displayPath(draft.codexDirectory) }}</p>
-        </div>
-        <div class="settings-directory">
-          <div class="settings-field-heading"><h3>DeepSeek Harness 数据目录</h3><button type="button" class="text-button" :disabled="saving || loading" @click="pickHarnessDirectory"><FolderOpen :size="15" />选择目录</button></div>
-          <p class="settings-path" data-testid="harness-directory">{{ displayPath(draft.harnessDirectory) || '尚未配置' }}</p>
-        </div>
-        <p v-if="directoryError" class="inline-error" role="alert">{{ directoryError }}</p>
-        <fieldset class="archive-source-options" :disabled="saving || loading">
-          <legend>归档来源</legend>
-          <div>
-            <label><input v-model="draft.archiveSources" type="checkbox" value="codex" data-testid="archive-source-codex" />Codex</label>
-            <label><input v-model="draft.archiveSources" type="checkbox" value="harness" data-testid="archive-source-harness" />DeepSeek Harness</label>
-          </div>
-        </fieldset>
-        <div class="settings-option-row">
-          <div><h3>按需求或功能点归档</h3></div>
-          <label class="toggle-label"><input v-model="draft.archiveEnabled" type="checkbox" role="switch" :disabled="saving || loading" data-testid="archive-enabled" /><span>{{ draft.archiveEnabled ? '已启用' : '已暂停' }}</span></label>
-        </div>
-        <div class="settings-option-row">
-          <div><h3>关闭窗口后驻留托盘</h3></div>
-          <label class="toggle-label"><input v-model="draft.runInBackground" type="checkbox" role="switch" :disabled="saving || loading" data-testid="run-in-background" /><span>{{ draft.runInBackground ? '已开启' : '已关闭' }}</span></label>
-        </div>
-      </div>
-      <aside class="settings-side-panel glass-surface">
-        <h2 class="settings-side-heading"><Clock3 :size="15" />归档起点</h2>
-        <p class="archive-origin">{{ settings.archiveStartedAt ? dateTime(settings.archiveStartedAt) : '首次启用并保存时记录' }}</p>
-      </aside>
-    </section>
-
     <McpConnection
       v-show="tab === 'mcp'"
+      v-model:archive-enabled="draft.archiveEnabled"
+      v-model:archive-sources="draft.archiveSources"
+      :archive-disabled="saving || loading || !settings"
+      :active="tab === 'mcp'"
       :workspace-root="workspace.root"
       :archive="archive"
-      :repository-roots="draft.repositoryRoots"
+      :repositories="projectRepositories"
+      @repository-linked="emit('repositoryLinked', $event)"
       @open-archive="emit('openArchive')"
-    />
+      @open-usage="emit('openUsage')"
+    >
+      <template #client-directory="{ client }">
+        <div v-if="client === 'codex' || client === 'harness'" class="settings-directory">
+          <div class="settings-field-heading">
+            <h3>{{ client === 'codex' ? 'Codex' : 'DeepSeek Harness' }} 数据目录</h3>
+            <button type="button" class="text-button" :disabled="saving || loading || !settings"
+              :data-testid="`choose-${client}-directory`" @click="client === 'codex' ? pickCodexDirectory() : pickHarnessDirectory()">
+              <FolderOpen :size="15" />选择目录
+            </button>
+          </div>
+          <p class="settings-path" :data-testid="`${client}-directory`">{{ displayPath(client === 'codex' ? draft.codexDirectory : draft.harnessDirectory) || '尚未配置' }}</p>
+          <p v-if="directoryError" class="inline-error" role="alert">{{ directoryError }}</p>
+        </div>
+      </template>
+      <template v-if="settings?.archiveStartedAt" #archive-status>
+        <span class="mcp-archive-start"><Clock3 :size="14" />归档起点 {{ dateTime(settings.archiveStartedAt) }}</span>
+      </template>
+    </McpConnection>
 
     <ApiKeyGuideDrawer v-if="guideProvider" :provider="guideProvider" @close="guideProvider = null" />
   </section>
@@ -447,10 +460,9 @@ defineExpose({ dirty, submit, reset, chooseTab });
 .settings-save .button { min-inline-size: 118px; }
 .settings-save-placeholder { visibility: hidden; }
 .settings-save .draft-state { position: absolute; top: calc(100% + 6px); right: 0; margin: 0; line-height: 1.4; white-space: nowrap; }
-.settings-tabs > button, .settings-tabs > button.active { font-weight: 500; }
 .section-heading { font-size: var(--font-size-section); font-weight: 600; margin-bottom: 14px; }
-.repository-mode-section { margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
-.repository-mode-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.repository-mode-section { margin: 18px 0 24px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+.repository-mode-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(225px, 100%), 1fr)); gap: 12px; }
 .mode-card {
   display: flex; align-items: flex-start; gap: 12px; padding: 16px; text-align: left;
   border: 1px solid var(--line); border-radius: 14px; background: var(--bg);
@@ -485,19 +497,14 @@ defineExpose({ dirty, submit, reset, chooseTab });
 .folder-root-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .folder-root-actions .text-button { font-size: 12px; padding: 5px 8px; }
 .danger-text { color: var(--danger); }
-.workspace-dir-block { padding-top: 8px; }
+.workspace-dir-block .settings-path { margin-top: 0; }
 .file-check-actions { gap: 8px; }
 .file-check-details { margin-top: 12px; color: var(--muted); font-size: var(--font-size-label); }
 .file-check-details summary { cursor: pointer; padding: 6px 0; }
 .file-check-list { margin: 12px 0 0; padding: 0; list-style: none; color: var(--warning); font-size: var(--font-size-label); line-height: 1.65; overflow-wrap: anywhere; }
 .file-check-list li { padding: 8px 0; border-top: 1px solid var(--line); }
-.archive-source-options { margin: 18px 0 0; padding: 0 0 18px; border: 0; border-bottom: 1px solid var(--line); }
-.archive-source-options legend { padding: 0; margin-bottom: 12px; font-size: var(--font-size-body); font-weight: 550; }
-.archive-source-options > div { display: flex; flex-wrap: wrap; gap: 12px 24px; }
-.archive-source-options label { display: flex; align-items: center; gap: 8px; font-size: var(--font-size-label); }
-.archive-source-options input { accent-color: var(--accent); }
+.mcp-archive-start { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--font-size-label); }
 @media (max-width: 700px) {
-  .repository-mode-cards { grid-template-columns: 1fr; }
   .folder-root-row { flex-wrap: wrap; }
 }
 </style>

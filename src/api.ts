@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import type { CompactContext, FileChange, FileView, MemoryGraph, MemoryInput, MemoryRecord, MemoryScope, MemoryStateChange, MemorySummary, ReconcileCandidate, ReconcileSelection, Repository, RepositoryInput, Topic, TopicInput, TopicTask, Workspace } from './types';
-import type { AppSettings, ClientSource, CodexCliInfo, SettingsInput, ServiceInput, ConnectionTest, ArchiveStatus, RuleResult, RuleScope } from './types';
-import type { SearchRequest, SearchResponse, McpInfo, McpHttpStatus, MemoryAccess, AppUpdateResult, UpdateInstaller } from './types';
+import type { AppSettings, CodexCliInfo, SettingsInput, ServiceInput, ConnectionTest, ArchiveStatus, RuleClient, RuleResult, RuleScope } from './types';
+import type { SearchRequest, SearchResponse, McpInfo, McpHttpStatus, McpConfigTarget, McpConfigPreview, MemoryAccess, AppUpdateResult, UpdateInstaller } from './types';
 
 export function workspaceOpen(path?: string): Promise<Workspace> {
   return invoke('workspace_open', { path: path ?? null });
@@ -22,6 +22,10 @@ export function repositoryAdd(input: RepositoryInput): Promise<Repository> {
 
 export function repositoryUpdate(id: string, input: RepositoryInput): Promise<Repository> {
   return invoke('repository_update', { id, input });
+}
+
+export function repositoryLinkCheckout(id: string, path: string): Promise<Repository> {
+  return invoke('repository_link_checkout', { id, path });
 }
 
 export function repositoryDelete(id: string): Promise<Workspace> {
@@ -120,15 +124,75 @@ export function chooseCodexCliFile(): Promise<string | null> {
   return open({ directory: false, multiple: false, title: '选择独立 Codex CLI 程序' });
 }
 
+export function minimaxCliScan(): Promise<CodexCliInfo[]> {
+  return invoke('minimax_cli_scan');
+}
+
+export function minimaxCliInspect(path: string): Promise<CodexCliInfo> {
+  return invoke('minimax_cli_inspect', { path });
+}
+
+export function minimaxCliModels(path: string): Promise<string[]> {
+  return invoke('minimax_cli_models', { path });
+}
+
+export function minimaxCliTest(path: string, model: string): Promise<string> {
+  return invoke('minimax_cli_test', { path, model });
+}
+
+export function chooseMiniMaxCliFile(): Promise<string | null> {
+  return open({ directory: false, multiple: false, title: '选择 MiniMax Code CLI 程序' });
+}
+
+export function geminiCliScan(): Promise<CodexCliInfo[]> {
+  return invoke('gemini_cli_scan');
+}
+
+export function geminiCliInspect(path: string): Promise<CodexCliInfo> {
+  return invoke('gemini_cli_inspect', { path });
+}
+
+export function geminiCliModels(path: string): Promise<string[]> {
+  return invoke('gemini_cli_models', { path });
+}
+
+export function geminiCliTest(path: string, model: string): Promise<string> {
+  return invoke('gemini_cli_test', { path, model });
+}
+
+export function chooseGeminiCliFile(): Promise<string | null> {
+  return open({ directory: false, multiple: false, title: '选择 Gemini CLI 程序' });
+}
+
+export function antigravityCliScan(): Promise<CodexCliInfo[]> {
+  return invoke('antigravity_cli_scan');
+}
+
+export function antigravityCliInspect(path: string): Promise<CodexCliInfo> {
+  return invoke('antigravity_cli_inspect', { path });
+}
+
+export function antigravityCliModels(path: string): Promise<string[]> {
+  return invoke('antigravity_cli_models', { path });
+}
+
+export function antigravityCliTest(path: string, model: string): Promise<string> {
+  return invoke('antigravity_cli_test', { path, model });
+}
+
+export function chooseAntigravityCliFile(): Promise<string | null> {
+  return open({ directory: false, multiple: false, title: '选择 Antigravity CLI 程序（agy）' });
+}
+
 export function chooseProjectDirectory(): Promise<string | null> {
   return open({ directory: true, multiple: false, title: '选择项目文件夹' });
 }
 
-export function writeMcpRules(client: ClientSource, scope: RuleScope, projectPath = ''): Promise<RuleResult> {
+export function writeMcpRules(client: RuleClient, scope: RuleScope, projectPath = ''): Promise<RuleResult> {
   return invoke('write_mcp_rules', { client, scope, projectPath });
 }
 
-export function checkMcpRules(client: ClientSource, scope: RuleScope, projectPath = ''): Promise<RuleResult> {
+export function checkMcpRules(client: RuleClient, scope: RuleScope, projectPath = ''): Promise<RuleResult> {
   return invoke('check_mcp_rules', { client, scope, projectPath });
 }
 
@@ -160,12 +224,28 @@ export function mcpHttpStatus(): Promise<McpHttpStatus> {
   return invoke('mcp_http_status');
 }
 
+export function geminiDesktopMcpCommand(): Promise<string | null> {
+  return invoke('gemini_desktop_mcp_command');
+}
+
+export function exportGeminiMcpLauncher(folder: string): Promise<string> {
+  return invoke('gemini_desktop_export_launcher', { folder });
+}
+
 export function mcpHttpStart(): Promise<McpHttpStatus> {
   return invoke('mcp_http_start');
 }
 
 export function mcpHttpStop(): Promise<McpHttpStatus> {
   return invoke('mcp_http_stop');
+}
+
+export function mcpConfigPreview(target: McpConfigTarget): Promise<McpConfigPreview> {
+  return invoke('mcp_config_preview', { target });
+}
+
+export function mcpConfigApply(target: McpConfigTarget, revision: string): Promise<McpConfigPreview> {
+  return invoke('mcp_config_apply', { target, revision });
 }
 
 export function memoryAccessHistory(): Promise<MemoryAccess[]> {
@@ -222,6 +302,12 @@ export function topicTaskList(repositoryId: string | null): Promise<TopicTask[]>
 
 export function topicTaskApply(id: string): Promise<Topic> {
   return invoke('topic_task_apply', { id });
+}
+
+export type TopicBatchAction = 'prepare' | 'applyTask' | 'applyDraft';
+
+export function topicBatch(action: TopicBatchAction, ids: string[]): Promise<{ id: string; error: string | null }[]> {
+  return invoke('topic_batch', { action, ids });
 }
 
 export function topicContext(repositoryId: string, query: string, maxChars: number): Promise<CompactContext> {

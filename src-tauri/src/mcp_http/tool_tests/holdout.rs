@@ -86,6 +86,7 @@ async fn archive_acceptance(
             submission_receipt: None,
         claim_receipts: Vec::new(),
         session_path: root.join("turns.jsonl").display().to_string(),
+            codex_surface: None,
             code_repositories: Vec::new(),
             produced_files: Default::default(),
         };
@@ -252,6 +253,7 @@ async fn independent_holdout_and_real_archive_actions() {
                     },
                     &ArchiveSource {
                         completed_at: None,
+                        client: None,
                         source_id: format!("source-{id}"),
                         session_id: format!("session-{id}"),
                         turn_id: "turn-1".into(),
@@ -307,7 +309,7 @@ async fn independent_holdout_and_real_archive_actions() {
             },
             codex_directory: run.join("codex").display().to_string(),
             harness_directory: run.join("harness").display().to_string(),
-            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
+            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), minimax_cli: Default::default(), gemini_cli: Default::default(), antigravity_cli: Default::default(), repository_mode: "git".into(), repository_roots: Vec::new(),
             archive_sources: vec!["codex".into()],
             archive_enabled: false,
             run_in_background: false,

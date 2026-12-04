@@ -649,7 +649,7 @@ impl Vault {
     }
 
     pub fn topic_tasks(&self, repository_id: Option<&str>) -> Result<Vec<TopicTask>, String> {
-        let mut stmt = self.db.prepare("SELECT task.id FROM knowledge_topic_tasks task JOIN knowledge_topics topic ON topic.id=task.topic_id WHERE (?1 IS NULL OR topic.repository_id=?1) ORDER BY task.created_at DESC").map_err(|e| e.to_string())?;
+        let mut stmt = self.db.prepare("SELECT task.id FROM knowledge_topic_tasks task JOIN knowledge_topics topic ON topic.id=task.topic_id WHERE (?1 IS NULL OR topic.repository_id=?1) ORDER BY task.created_at DESC, task.rowid DESC").map_err(|e| e.to_string())?;
         let ids = stmt
             .query_map([repository_id], |r| r.get::<_, String>(0))
             .map_err(|e| e.to_string())?
@@ -1323,6 +1323,7 @@ mod tests {
             .unwrap();
         let source = ArchiveSource {
             completed_at: Some("2026-12-03T10:00:00Z".into()),
+            client: None,
             source_id: "codex:protect:1".into(),
             session_id: "protect".into(),
             turn_id: "1".into(),
@@ -1493,6 +1494,7 @@ mod tests {
             .unwrap();
         let source = ArchiveSource {
             completed_at: Some("2026-12-03T10:00:00Z".into()),
+            client: None,
             source_id: "codex:ctx:1".into(),
             session_id: "ctx".into(),
             turn_id: "1".into(),

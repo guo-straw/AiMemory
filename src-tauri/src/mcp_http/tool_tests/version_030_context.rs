@@ -56,6 +56,7 @@ async fn http_compact_context_filters_states_prioritizes_relevant_core_and_guard
             chat_backend: "api".into(),
             codex_cli_path: String::new(),
             codex_cli_model: String::new(),
+            minimax_cli: Default::default(), gemini_cli: Default::default(), antigravity_cli: Default::default(),
             repository_mode: "git".into(),
             repository_roots: Vec::new(),
             archive_sources: vec!["codex".into()],
@@ -73,6 +74,7 @@ async fn http_compact_context_filters_states_prioritizes_relevant_core_and_guard
         .unwrap();
     let source = ArchiveSource {
         completed_at: Some("2026-12-03T10:00:00Z".into()),
+        client: None,
         source_id: "codex:http-ctx:1".into(),
         session_id: "http-ctx".into(),
         turn_id: "1".into(),

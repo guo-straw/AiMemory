@@ -12,7 +12,7 @@ fn state_in(directory: &Path, started_at: Option<String>) -> AppState {
     fs::create_dir_all(&data).unwrap();
     fs::create_dir_all(codex.join("sessions")).unwrap();
     let config = AppConfig {
-        chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
+        chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), minimax_cli: Default::default(), gemini_cli: Default::default(), antigravity_cli: Default::default(), repository_mode: "git".into(), repository_roots: Vec::new(),
         chat: ServiceConfig {
             provider: None,
             base_url: "http://127.0.0.1:19001/v1".into(),

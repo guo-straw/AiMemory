@@ -54,7 +54,7 @@ impl Fixture {
             embedding: service,
             codex_directory: directory.path().join("codex").display().to_string(),
             harness_directory: directory.path().join("harness").display().to_string(),
-            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
+            chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), minimax_cli: Default::default(), gemini_cli: Default::default(), antigravity_cli: Default::default(), repository_mode: "git".into(), repository_roots: Vec::new(),
             archive_sources: sources.iter().map(|source| (*source).into()).collect(),
             archive_enabled: true,
             archive_started_at: None,
@@ -388,6 +388,26 @@ fn next_turn_for_sources_never_dispatches_a_disabled_source() {
             .is_none());
         assert!(pipeline.next_turn().unwrap().is_some());
     }
+}
+
+#[test]
+fn codex_cli_and_desktop_archive_selections_are_independent() {
+    let fixture = Fixture::new(&["codex-cli"]);
+    let (_vault, mut pipeline) = fixture.workspace();
+    let (batch, _) = fixture.completed_turns();
+    let mut cli = batch.turns[0].clone();
+    cli.codex_surface = Some(codex::CodexSurface::Cli);
+    let mut desktop = cli.clone();
+    desktop.source_id = "codex:desktop:turn".into();
+    desktop.codex_surface = Some(codex::CodexSurface::App);
+    pipeline.ingest(&fixture.codex, &batch.cursor, &[cli.clone(), desktop.clone()]).unwrap();
+    for (source, turn) in [("codex-cli", cli), ("codex-app", desktop)] {
+        let pending = pipeline.next_turn_for_sources(&[source.into()]).unwrap().unwrap();
+        assert_eq!(pending.source_id, turn.source_id);
+    }
+    let mut both = fixture.config.clone();
+    both.archive_sources.push("codex-app".into());
+    assert!(matches!(collect_activations(&fixture.config, &both).unwrap().as_slice(), [SourceBaseline::External("codex-app")]));
 }
 
 #[test]

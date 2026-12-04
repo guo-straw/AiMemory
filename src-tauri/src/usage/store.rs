@@ -37,7 +37,7 @@ const PRICED: &str = "WITH rates AS (
         AND (cached=0 OR price_cached IS NOT NULL) AND (cache_write=0 OR price_write IS NOT NULL)
         THEN ((input-cached-cache_write)*price_input+cached*COALESCE(price_cached,0)+cache_write*COALESCE(price_write,0)+output*price_output)/1000000.0 END AS cost
     FROM rates) ";
-const WHERE: &str = "r.at>=?1 AND r.at<?2 AND (?3 IS NULL OR r.project=?3) AND (?4 IS NULL OR r.model=?4) AND (?5 IS NULL OR r.role=?5) AND r.source IN (?6,?7) AND (?8 IS NULL OR r.client=?8)";
+const WHERE: &str = "r.at>=?1 AND r.at<?2 AND (?3 IS NULL OR r.project=?3) AND (?4 IS NULL OR r.model=?4) AND (?5 IS NULL OR r.role=?5) AND r.source IN (?6,?7,'minimax','gemini','antigravity-cli','antigravity-app') AND (?8 IS NULL OR r.client=?8 OR (?8='codex' AND r.client IN ('codex-cli','codex-app')))";
 const AGG: &str = "COUNT(*),COUNT(DISTINCT r.thread_id),COALESCE(SUM(r.input),0),COALESCE(SUM(r.cached),0),COALESCE(SUM(r.cache_write),0),COALESCE(SUM(r.output),0),COALESCE(SUM(r.reasoning),0),COALESCE(SUM(CASE WHEN r.cached IS NOT NULL THEN r.input ELSE 0 END),0),COALESCE(SUM(CASE WHEN r.cost IS NOT NULL THEN r.input+r.output ELSE 0 END),0),COUNT(r.cost),COALESCE(SUM(r.cost),0),COALESCE(SUM(CASE WHEN r.reasoning IS NOT NULL THEN r.output ELSE 0 END),0)";
 
 pub struct Store {
@@ -72,7 +72,7 @@ pub(super) fn harness_source_id(directory: &Path) -> String {
 
 fn sources(codex: &str, harness: &str, client: Option<&str>) -> [SqlValue; 2] {
     [
-        if client.is_none() || client == Some("codex") {
+        if matches!(client, None | Some("codex" | "codex-cli" | "codex-app")) {
             codex.to_string().into()
         } else {
             SqlValue::Null
@@ -281,22 +281,29 @@ impl Store {
         };
         let mut codex_done = 0;
         let mut codex_total = 0;
+        let more_sources = paths.len() + directories.external.len();
         match self.scan(Path::new(&directories.codex), full, |done, total| {
             codex_done = done;
             codex_total = total;
-            progress(done, total + paths.len());
+            progress(done, total + more_sources);
         }) {
             Ok(codex_errors) => errors.extend(codex_errors),
             Err(error) => errors.push(format!("Codex: {error}")),
         }
         let source = harness_source_id(Path::new(&directories.harness));
         let mut projects = HashMap::new();
-        progress(codex_done, codex_total + paths.len());
+        progress(codex_done, codex_total + more_sources);
         for (i, path) in paths.iter().enumerate() {
             if let Err(error) = self.scan_harness_file(path, &source, &mut projects, full) {
                 errors.push(format!("{}: {error}", path.display()));
             }
-            progress(codex_done + i + 1, codex_total + paths.len());
+            progress(codex_done + i + 1, codex_total + more_sources);
+        }
+        for (index, (source, directory)) in directories.external.iter().enumerate() {
+            if let Err(error) = self.scan_external(source, Path::new(directory), full, &mut projects) {
+                errors.push(format!("{}: {error}", crate::external_sessions::client_label(&format!("{source}:"))));
+            }
+            progress(codex_done + paths.len() + index + 1, codex_total + more_sources);
         }
         self.db
             .execute(
@@ -305,6 +312,27 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         Ok(errors)
+    }
+
+    fn scan_external(&mut self, source: &str, path: &Path, full: bool, projects: &mut HashMap<String, String>) -> Result<(), String> {
+        let cursor = format!("external:{source}");
+        let revision = external::revision(source, path)?;
+        let previous: Option<String> = self.db.query_row("SELECT value FROM usage_meta WHERE key=?1", [&cursor], |row| row.get(0))
+            .optional().map_err(|e| e.to_string())?;
+        if !full && previous.as_deref() == Some(&revision) { return Ok(()); }
+        let batches = external::read(source, path)?;
+        let tx = self.db.transaction().map_err(|e| e.to_string())?;
+        for batch in batches {
+            let role = if batch.parent.is_empty() { "main" } else { "agent" };
+            let parent = (!batch.parent.is_empty()).then(|| format!("{source}:{}", batch.parent));
+            let thread = format!("{source}:{}", batch.id);
+            tx.execute("DELETE FROM usage_records WHERE source=?1 AND thread_id=?2", params![source, thread]).map_err(|e| e.to_string())?;
+            tx.execute("INSERT OR REPLACE INTO usage_threads VALUES(?1,?2,?3,?4,NULLIF(?5,''))",
+                params![source, thread, parent, role, batch.title]).map_err(|e| e.to_string())?;
+            for record in batch.records { save_record(&tx, source, record, projects)?; }
+        }
+        tx.execute("INSERT OR REPLACE INTO usage_meta VALUES(?1,?2)", params![cursor, revision]).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn scan(
@@ -412,10 +440,24 @@ impl Store {
         if file.metadata().map_err(|e| e.to_string())?.len() < cursor.offset {
             cursor = Cursor::default();
         }
+        let mut migrated_client = None;
+        if cursor.codex_surface.is_none() && !cursor.thread.is_empty() {
+            let mut first = String::new();
+            BufReader::new(&mut file).read_line(&mut first).map_err(|e| e.to_string())?;
+            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&first) {
+                let surface = crate::codex::CodexSurface::from_metadata(&event["payload"]);
+                cursor.codex_surface = Some(surface);
+                migrated_client = Some(surface.source());
+            }
+        }
         file.seek(SeekFrom::Start(cursor.offset))
             .map_err(|e| e.to_string())?;
         let mut reader = BufReader::new(file);
         let tx = self.db.transaction().map_err(|e| e.to_string())?;
+        if let Some(client) = migrated_client {
+            tx.execute("UPDATE usage_records SET client=?1 WHERE source=?2 AND thread_id=?3", params![client, source, cursor.thread])
+                .map_err(|e| e.to_string())?;
+        }
         if full {
             tx.execute(
                 "DELETE FROM usage_issues WHERE source=?1 AND file=?2",
@@ -628,7 +670,7 @@ impl Store {
     fn choices(&self, column: &str, f: &Filters) -> Result<Vec<String>, String> {
         self.db
             .prepare(&format!(
-                "SELECT DISTINCT {column} FROM usage_records WHERE source IN (?1,?2) AND (?3 IS NULL OR client=?3) ORDER BY {column}"
+                "SELECT DISTINCT {column} FROM usage_records WHERE source IN (?1,?2,'minimax','gemini','antigravity-cli','antigravity-app') AND (?3 IS NULL OR client=?3 OR (?3='codex' AND client IN ('codex-cli','codex-app'))) ORDER BY {column}"
             ))
             .map_err(|e| e.to_string())?
             .query_map(params![f.source, f.harness_source, f.client], |r| r.get(0))
@@ -688,10 +730,10 @@ impl Store {
             .db
             .query_row(
                 "SELECT value FROM usage_quota_snapshots WHERE source=?1 ORDER BY at DESC LIMIT 1",
-                [if f.client.as_deref() == Some("harness") {
-                    None
-                } else {
+                [if matches!(f.client.as_deref(), None | Some("codex" | "codex-cli" | "codex-app")) {
                     Some(&f.source)
+                } else {
+                    None
                 }],
                 |r| r.get::<_, String>(0),
             )

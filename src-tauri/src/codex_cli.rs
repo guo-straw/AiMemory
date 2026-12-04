@@ -139,6 +139,16 @@ pub fn scan() -> Vec<CliInfo> {
     } else {
         &["codex"]
     };
+    let mut seen = HashSet::new();
+    cli_search_directories()
+        .into_iter()
+        .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
+        .filter_map(|path| inspect(path.to_str()?).ok())
+        .filter(|info| seen.insert(info.path.clone()))
+        .collect()
+}
+
+pub(crate) fn cli_search_directories() -> Vec<PathBuf> {
     let mut directories: Vec<PathBuf> =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
     if let Some(home) = dirs::home_dir() {
@@ -171,13 +181,7 @@ pub fn scan() -> Vec<CliInfo> {
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
     ]);
-    let mut seen = HashSet::new();
     directories
-        .into_iter()
-        .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
-        .filter_map(|path| inspect(path.to_str()?).ok())
-        .filter(|info| seen.insert(info.path.clone()))
-        .collect()
 }
 
 pub fn models(path: &str) -> Result<Vec<String>, String> {

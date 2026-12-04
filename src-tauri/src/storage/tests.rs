@@ -198,6 +198,7 @@ async fn archive_priority_is_locked_but_evidence_and_conclusion_can_change() {
     let id = "ARC-archive-state";
     let source = |n| ArchiveSource {
         completed_at: Some(format!("2026-12-01T00:00:0{n}Z")),
+        client: None,
         source_id: format!("source-{n}"),
         session_id: format!("session-{n}"),
         turn_id: format!("turn-{n}"),
@@ -296,6 +297,7 @@ fn usage_detail_finds_each_archived_memory_once_by_session() {
     let repo = add_repository(&mut vault, "usage-project");
     let source = ArchiveSource {
         completed_at: None,
+        client: None,
         source_id: "codex:usage-session:turn-1".into(),
         session_id: "usage-session".into(),
         turn_id: "turn-1".into(),
@@ -308,6 +310,7 @@ fn usage_detail_finds_each_archived_memory_once_by_session() {
         .unwrap();
     let followup = ArchiveSource {
         completed_at: None,
+        client: None,
         source_id: "codex:usage-session:turn-2".into(),
         turn_id: "turn-2".into(),
         ..source
@@ -479,6 +482,14 @@ fn repository_remote_edit_preserves_memories_files_and_rebuilds() {
     let mut vault = Vault::open(root.path()).unwrap();
     let previous = add_repository(&mut vault, "before");
     let other = add_repository(&mut vault, "other");
+    let subfolder = project.path().join("src");
+    fs::create_dir(&subfolder).unwrap();
+    assert!(vault.link_repository_checkout(&other.id, subfolder.to_str().unwrap()).is_err());
+    let linked = vault.link_repository_checkout(&previous.id, subfolder.to_str().unwrap()).unwrap();
+    let checkout_root = project.path().canonicalize().unwrap();
+    assert_eq!(linked.root.as_deref(), checkout_root.to_str());
+    vault.refresh().unwrap();
+    assert_eq!(vault.repositories[&previous.id].root.as_deref(), checkout_root.to_str());
     let record = vault
         .save(new_memory(&previous, "设计依据", "## 结论\n保留设计。\n"))
         .unwrap();
@@ -527,6 +538,7 @@ fn repository_remote_edit_preserves_memories_files_and_rebuilds() {
             },
         )
         .unwrap();
+    assert!(updated.root.is_none());
     assert_eq!(
         updated.id,
         repository_id("https://github.com/aimemory-demo/after")
@@ -608,6 +620,7 @@ fn external_conclusion_adoption_and_source_quotes_survive_reopen() {
     let repo = add_repository(&mut vault, "revision-flow");
     let source = |id: &str| ArchiveSource {
         completed_at: None,
+        client: None,
         source_id: format!("source:{id}"),
         session_id: format!("session:{id}"),
         turn_id: id.into(),
@@ -1036,6 +1049,7 @@ fn archive_followups_preserve_edits_links_and_evidence_and_replay_once() {
     let related = vault.save(new_memory(&other, "关联", "外部约束")).unwrap();
     let source = |n| ArchiveSource {
         completed_at: None,
+        client: None,
         source_id: format!("codex:s:{n}"),
         session_id: "s".into(),
         turn_id: format!("t{n}"),
@@ -1161,6 +1175,7 @@ fn snapshots_preserve_original_versions_for_each_memory_and_source() {
     let second_repo = add_repository(&mut vault, "shared-snapshots");
     let source = |n| ArchiveSource {
         completed_at: Some(format!("2026-12-01T00:00:0{n}Z")),
+        client: None,
         source_id: format!("file-source-{n}"),
         session_id: "file-session".into(),
         turn_id: format!("turn-{n}"),
@@ -1315,6 +1330,7 @@ fn automatic_forgetting_copies_sources_and_versions_and_keeps_independent_histor
     let repo = add_repository(&mut vault, "reconcile");
     let source = |id: &str| ArchiveSource {
         source_id: id.into(),
+        client: None,
         session_id: id.into(),
         turn_id: id.into(),
         completed_at: Some(revision.into()),

@@ -9,6 +9,9 @@ use std::{
 
 pub fn application_data_dir() -> Result<PathBuf, String> {
     if cfg!(debug_assertions) {
+        if let Some(directory) = std::env::var_os("KNOWTRACE_DEV_DATA_DIR") {
+            return Ok(directory.into());
+        }
         return Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -101,10 +104,22 @@ pub struct AppConfig {
     pub codex_cli_path: String,
     #[serde(default)]
     pub codex_cli_model: String,
+    #[serde(default)]
+    pub minimax_cli: CliSettings,
+    #[serde(default)]
+    pub gemini_cli: CliSettings,
+    #[serde(default)]
+    pub antigravity_cli: CliSettings,
     #[serde(default = "default_repository_mode")]
     pub repository_mode: String,
     #[serde(default)]
     pub repository_roots: Vec<FolderRoot>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct CliSettings {
+    pub path: String,
+    pub model: String,
 }
 
 fn default_chat_backend() -> String {
@@ -127,8 +142,13 @@ pub fn default_archive_sources() -> Vec<String> {
 
 impl AppConfig {
     pub fn archives(&self, client: &str) -> bool {
-        self.archive_enabled && self.archive_sources.iter().any(|source| source == client)
+        let selected = |key: &str| self.archive_sources.iter().any(|source| source == key);
+        self.archive_enabled && (selected(client)
+            || (matches!(client, "codex-cli" | "codex-app") && selected("codex"))
+            || (client == "codex" && selected("codex-cli") && selected("codex-app")))
     }
+
+    pub fn archives_codex_logs(&self) -> bool { self.archives("codex") || self.archives("codex-cli") || self.archives("codex-app") }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -136,6 +156,7 @@ impl AppConfig {
 pub enum ServiceProvider {
     Openai,
     Deepseek,
+    Minimax,
     Aihubmix,
     Custom,
 }
@@ -167,6 +188,12 @@ pub struct UpdateSettings {
     pub codex_cli_path: String,
     #[serde(default)]
     pub codex_cli_model: String,
+    #[serde(default)]
+    pub minimax_cli: CliSettings,
+    #[serde(default)]
+    pub gemini_cli: CliSettings,
+    #[serde(default)]
+    pub antigravity_cli: CliSettings,
     #[serde(default = "default_repository_mode")]
     pub repository_mode: String,
     #[serde(default)]
@@ -217,6 +244,9 @@ impl SettingsStore {
                 chat_backend: default_chat_backend(),
                 codex_cli_path: String::new(),
                 codex_cli_model: String::new(),
+                minimax_cli: CliSettings::default(),
+                gemini_cli: CliSettings::default(),
+                antigravity_cli: CliSettings::default(),
                 repository_mode: default_repository_mode(),
                 repository_roots: Vec::new(),
             },
@@ -267,7 +297,7 @@ impl SettingsStore {
             &input.archive_sources,
             input.archive_enabled,
         )?;
-        if !matches!(input.chat_backend.as_str(), "api" | "codexCli") {
+        if !matches!(input.chat_backend.as_str(), "api" | "codexCli" | "minimaxCli" | "geminiCli" | "antigravityCli") {
             return Err("聊天服务类型无效".into());
         }
         if !matches!(input.repository_mode.as_str(), "git" | "folder") {
@@ -310,6 +340,9 @@ impl SettingsStore {
             chat_backend: input.chat_backend,
             codex_cli_path: input.codex_cli_path,
             codex_cli_model: input.codex_cli_model,
+            minimax_cli: input.minimax_cli,
+            gemini_cli: input.gemini_cli,
+            antigravity_cli: input.antigravity_cli,
             repository_mode: input.repository_mode,
             repository_roots: input.repository_roots,
         };
@@ -472,12 +505,13 @@ fn validate_archive_settings(
     }
     if selected
         .iter()
-        .any(|source| !matches!(source.as_str(), "codex" | "harness"))
+        .any(|source| !matches!(source.as_str(), "codex" | "codex-cli" | "codex-app" | "harness") && !crate::external_sessions::SOURCES.iter().any(|(key, _)| *key == source))
     {
-        return Err("自动归档来源只能选择 Codex 或 DeepSeek Harness".into());
+        return Err("自动归档来源无效".into());
     }
-    let sources: Vec<String> = ["codex", "harness"]
+    let sources: Vec<String> = ["codex", "codex-cli", "codex-app", "harness"]
         .into_iter()
+        .chain(crate::external_sessions::SOURCES.iter().map(|(key, _)| *key))
         .filter(|source| selected.iter().any(|selected| selected == source))
         .map(str::to_string)
         .collect();
@@ -485,7 +519,7 @@ fn validate_archive_settings(
         if sources.is_empty() {
             return Err("请至少选择一个自动归档来源".into());
         }
-        if sources.iter().any(|source| source == "codex") && !Path::new(codex_directory).is_dir() {
+        if sources.iter().any(|source| matches!(source.as_str(), "codex" | "codex-cli" | "codex-app")) && !Path::new(codex_directory).is_dir() {
             return Err("Codex 会话目录不存在，请选择 sessions 目录".into());
         }
         if sources.iter().any(|source| source == "harness")

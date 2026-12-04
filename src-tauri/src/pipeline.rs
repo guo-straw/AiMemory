@@ -293,7 +293,8 @@ impl Pipeline {
             _ => return Ok(None),
         }
         let memories: Vec<ExtractedMemory> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-        let topics = self.archive_topics(turn)?;
+        let targets = memories.iter().filter_map(|memory| memory.target_id.as_deref()).collect();
+        let topics = self.archive_topics_with_targets(turn, &targets)?;
         if crate::model_api::validate_memories(&memories, turn, &topics).is_err() {
             return Ok(None);
         }
@@ -306,7 +307,7 @@ impl Pipeline {
         cursor: &RolloutCursor,
         turns: &[CodexTurn],
     ) -> Result<(), String> {
-        self.ingest_source("cursors", path, cursor, turns, None)
+        self.ingest_source(Some(("cursors", path, cursor)), turns, None)
     }
 
     pub fn ingest_harness(
@@ -315,11 +316,11 @@ impl Pipeline {
         cursor: &HarnessCursor,
         turns: &[CodexTurn],
     ) -> Result<(), String> {
-        self.ingest_source("harness_cursors", path, cursor, turns, None)
+        self.ingest_source(Some(("harness_cursors", path, cursor)), turns, None)
     }
 
     pub fn ingest_folder<T: Serialize>(&mut self, harness: bool, path: &Path, cursor: &T, turns: &[CodexTurn], originals: &[CodexTurn]) -> Result<(), String> {
-        self.ingest_source(if harness { "harness_cursors" } else { "cursors" }, path, cursor, turns, Some(originals))
+        self.ingest_source(Some((if harness { "harness_cursors" } else { "cursors" }, path, cursor)), turns, Some(originals))
     }
 
     pub fn unassigned_turns(&self) -> Result<Vec<CodexTurn>, String> {
@@ -351,11 +352,13 @@ impl Pipeline {
         Ok(changed > 0)
     }
 
+    pub fn ingest_external(&mut self, turns: &[CodexTurn], originals: Option<&[CodexTurn]>) -> Result<(), String> {
+        self.ingest_source::<()>(None, turns, originals)
+    }
+
     fn ingest_source<T: Serialize>(
         &mut self,
-        table: &str,
-        path: &Path,
-        cursor: &T,
+        cursor: Option<(&str, &Path, &T)>,
         turns: &[CodexTurn],
         originals: Option<&[CodexTurn]>,
     ) -> Result<(), String> {
@@ -389,7 +392,9 @@ impl Pipeline {
                 }
             }
         }
-        transaction.execute(&format!("INSERT INTO {table} VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET value=excluded.value"), params![path.display().to_string(),serde_json::to_string(cursor).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+        if let Some((table, path, cursor)) = cursor {
+            transaction.execute(&format!("INSERT INTO {table} VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET value=excluded.value"), params![path.display().to_string(),serde_json::to_string(cursor).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+        }
         transaction.commit().map_err(|e| e.to_string())
     }
 
@@ -398,15 +403,29 @@ impl Pipeline {
     }
 
     pub fn next_turn_for_sources(&self, clients: &[String]) -> Result<Option<CodexTurn>, String> {
-        let codex = clients.iter().any(|client| client == "codex");
+        let shared_codex = clients.iter().any(|client| client == "codex");
         let harness = clients.iter().any(|client| client == "harness");
+        let minimax = clients.iter().any(|client| client == "minimax");
+        let gemini = clients.iter().any(|client| client == "gemini");
+        let agy_cli = clients.iter().any(|client| client == crate::antigravity_sessions::CLI);
+        let agy_app = clients.iter().any(|client| client == crate::antigravity_sessions::APP);
+        let codex_cli = shared_codex || clients.iter().any(|client| client == "codex-cli");
+        let codex_app = shared_codex || clients.iter().any(|client| client == "codex-app");
         let json: Option<String> = self
             .db
             .query_row(
                 "SELECT turn_json FROM turns WHERE status='pending' AND extraction IS NULL
-             AND ((?1 AND source_id NOT LIKE 'harness:%') OR (?2 AND source_id LIKE 'harness:%'))
+             AND CASE
+               WHEN source_id LIKE 'harness:%' THEN ?2
+               WHEN source_id LIKE 'minimax:%' THEN ?3
+               WHEN source_id LIKE 'gemini:%' THEN ?4
+               WHEN source_id LIKE 'antigravity-cli:%' THEN ?5
+               WHEN source_id LIKE 'antigravity-app:%' THEN ?6
+               WHEN json_extract(turn_json,'$.codexSurface') = 'cli' THEN ?7
+               WHEN json_extract(turn_json,'$.codexSurface') = 'app' THEN ?8
+               ELSE ?1 END
              ORDER BY completed_at, rowid LIMIT 1",
-                params![codex, harness],
+                params![codex_cli && codex_app, harness, minimax, gemini, agy_cli, agy_app, codex_cli, codex_app],
                 |r| r.get(0),
             )
             .optional()
@@ -416,13 +435,20 @@ impl Pipeline {
     }
 
     pub fn archive_topics(&self, turn: &CodexTurn) -> Result<Vec<ArchiveTopic>, String> {
+        self.archive_topics_with_targets(turn, &Default::default())
+    }
+
+    fn archive_topics_with_targets(
+        &self,
+        turn: &CodexTurn,
+        targets: &std::collections::BTreeSet<&str>,
+    ) -> Result<Vec<ArchiveTopic>, String> {
         let repositories = turn.repositories();
         let user = KeywordQuery::new(&turn.user_text);
         let assistant = KeywordQuery::new(&turn.assistant_text);
         let mut statement = self.db.prepare(
             "SELECT m.id,m.title,m.summary,m.tags,m.markdown,m.repository_id,
                     (SELECT json_group_array(path) FROM memory_index.memory_code_paths p WHERE p.memory_id=m.id),
-                    EXISTS(SELECT 1 FROM memory_index.memory_sources s WHERE s.memory_id=m.id),
                     EXISTS(SELECT 1 FROM memory_index.memory_sources s WHERE s.memory_id=m.id AND s.session_id=?1),
                     json_extract(m.memory_state,'$.retentionState') IS 'forgotten'
              FROM memory_index.memories m ORDER BY m.updated_at DESC,m.id"
@@ -439,7 +465,6 @@ impl Pipeline {
                     row.get::<_, String>(6)?,
                     row.get::<_, bool>(7)?,
                     row.get::<_, bool>(8)?,
-                    row.get::<_, bool>(9)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
@@ -453,7 +478,6 @@ impl Pipeline {
                 markdown,
                 repository_id,
                 paths,
-                archived,
                 same_session,
                 forgotten,
             ) = row.map_err(|e| e.to_string())?;
@@ -484,7 +508,7 @@ impl Pipeline {
                 + supporting_text
                 + shared_code.min(3) * 8
                 + usize::from(same_session) * 4;
-            if scope_match || score > 0 {
+            if scope_match || score > 0 || targets.contains(id.as_str()) {
                 candidates.push((
                     ArchiveTopic {
                         id,
@@ -492,7 +516,7 @@ impl Pipeline {
                         summary,
                         repository_id,
                         code_paths,
-                        can_update: archived && repository.is_some() && !forgotten,
+                        can_update: repository.is_some() && !forgotten,
                         forgotten,
                     },
                     score,
@@ -510,11 +534,16 @@ impl Pipeline {
             .take(6)
             .map(|(topic, _, _)| topic.clone())
             .collect::<Vec<_>>();
-        for (topic, _, in_scope) in candidates {
-            if topics.len() == 8 {
+        for (topic, _, in_scope) in &candidates {
+            if topics.len() >= 8 {
                 break;
             }
-            if in_scope && !topics.iter().any(|existing| existing.id == topic.id) {
+            if *in_scope && !topics.iter().any(|existing| existing.id == topic.id) {
+                topics.push(topic.clone());
+            }
+        }
+        for (topic, _, _) in candidates {
+            if targets.contains(topic.id.as_str()) && !topics.iter().any(|existing| existing.id == topic.id) {
                 topics.push(topic);
             }
         }
@@ -678,8 +707,13 @@ impl Pipeline {
                 excluded.insert(ids[*index].clone());
             }
         }
+        let client = match turn.codex_surface {
+            Some(surface) => surface.source(),
+            None => crate::external_sessions::client_of(&turn.source_id),
+        };
         let source = ArchiveSource {
             completed_at: Some(turn.completed_at.clone()),
+            client: Some(client.into()),
             source_id: turn.source_id.clone(),
             session_id: turn.session_id.clone(),
             turn_id: turn.turn_id.clone(),
@@ -759,7 +793,7 @@ impl Pipeline {
                 );
                 self.db
                     .execute(
-                        "UPDATE archive_memories SET source_id=?2 WHERE memory_id=?1",
+                        "INSERT INTO archive_memories VALUES(?1,?2) ON CONFLICT(memory_id) DO UPDATE SET source_id=excluded.source_id",
                         params![id, turn.source_id],
                     )
                     .map_err(|e| e.to_string())?;
@@ -795,14 +829,8 @@ impl Pipeline {
                     revision: None,
                     source: Some(format!(
                         "{} · 会话 {} · 轮次 {}",
-                        if turn.source_id.starts_with("harness:") {
-                            "DeepSeek Harness"
-                        } else {
-                            "Codex"
-                        },
-                        turn.session_id
-                            .strip_prefix("harness:")
-                            .unwrap_or(&turn.session_id),
+                        crate::external_sessions::label_for_client(source.client()),
+                        turn.session_id.split_once(':').map_or(turn.session_id.as_str(), |(_, session)| session),
                         turn.turn_id
                     )),
                 },
@@ -1064,17 +1092,16 @@ impl Pipeline {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        let mut statement=self.db.prepare("SELECT source_id,repository,session_id,turn_id,completed_at,status,memory_count,chat_input,chat_output,embedding_input,chat_latency,embedding_latency,error,usage_incomplete,(SELECT value FROM meta WHERE key='archive_source:'||turns.source_id),(SELECT value FROM meta WHERE key='archive_fallback:'||turns.source_id),(EXISTS(SELECT 1 FROM meta WHERE key='cli_fallback:'||turns.source_id) AND EXISTS(SELECT 1 FROM chat_requests WHERE source_id=turns.source_id AND requests>0)) FROM turns ORDER BY completed_at DESC LIMIT 30").map_err(|e|e.to_string())?;
+        let mut statement=self.db.prepare("SELECT source_id,repository,session_id,turn_id,completed_at,status,memory_count,chat_input,chat_output,embedding_input,chat_latency,embedding_latency,error,usage_incomplete,(SELECT value FROM meta WHERE key='archive_source:'||turns.source_id),(SELECT value FROM meta WHERE key='archive_fallback:'||turns.source_id),(EXISTS(SELECT 1 FROM meta WHERE key='cli_fallback:'||turns.source_id) AND EXISTS(SELECT 1 FROM chat_requests WHERE source_id=turns.source_id AND requests>0)),json_extract(turn_json,'$.codexSurface') FROM turns ORDER BY completed_at DESC LIMIT 30").map_err(|e|e.to_string())?;
         let recent_turns = statement
             .query_map([], |r| {
                 let source_id: String = r.get(0)?;
                 Ok(ArchiveTurn {
-                    client: if source_id.starts_with("harness:") {
-                        "harness"
-                    } else {
-                        "codex"
-                    }
-                    .into(),
+                    client: match r.get::<_, Option<String>>(17)?.as_deref() {
+                        Some("cli") => "codex-cli",
+                        Some("app") => "codex-app",
+                        _ => crate::external_sessions::client_of(&source_id),
+                    }.into(),
                     source_id,
                     repository: r.get(1)?,
                     session_id: r.get(2)?,

@@ -3,7 +3,8 @@ import { onMounted, ref } from 'vue';
 import { Power } from 'lucide-vue-next';
 import { autostartGet, autostartSet } from '../api';
 
-defineProps<{ disabled: boolean }>();
+defineProps<{ disabled: boolean; backgroundDisabled: boolean }>();
+const runInBackground = defineModel<boolean>('runInBackground', { required: true });
 const enabled = ref(false);
 const loading = ref(true);
 const saving = ref(false);
@@ -39,7 +40,7 @@ async function toggle(event: Event) {
 </script>
 
 <template>
-  <section class="settings-content-grid" data-testid="general-settings">
+  <section class="settings-content-grid settings-single-panel" data-testid="general-settings">
     <div class="settings-main-panel">
       <header class="settings-section-title"><Power :size="18" /><h2>启动设置</h2></header>
       <div class="settings-option-row">
@@ -50,6 +51,14 @@ async function toggle(event: Event) {
         </label>
       </div>
       <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+      <div class="settings-option-row">
+        <h3>关闭窗口后驻留托盘</h3>
+        <label class="toggle-label">
+          <input v-model="runInBackground" type="checkbox" role="switch" :disabled="backgroundDisabled"
+            aria-label="关闭窗口后驻留托盘" data-testid="run-in-background" />
+          <span>{{ runInBackground ? '已开启' : '已关闭' }}</span>
+        </label>
+      </div>
     </div>
   </section>
 </template>

@@ -83,6 +83,7 @@ fn turn() -> CodexTurn {
         user_text: "迁移时保留记忆及归档进度。".into(),
         assistant_text: "保留已就绪向量和已使用的 token。".into(),
         session_path: "/example/codex/sessions/rollout-migration.jsonl".into(),
+        codex_surface: None,
         code_repositories: Vec::new(),
         produced_files: Default::default(),
     }

@@ -62,18 +62,129 @@ pub async fn topic_task_prepare(
         .ok_or("请先打开记忆库")?
         .prepare_topic_task(&topic_id)
 }
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TopicBatchAction {
+    Prepare,
+    ApplyTask,
+    ApplyDraft,
+}
+
+#[derive(serde::Serialize)]
+pub struct TopicBatchResult {
+    id: String,
+    error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn topic_batch(
+    action: TopicBatchAction,
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<TopicBatchResult>, String> {
+    let mut vault = state.vault.lock().map_err(|e| e.to_string())?;
+    let vault = vault.as_mut().ok_or("请先打开记忆库")?;
+    Ok(run_topic_batch(vault, action, ids))
+}
+
+fn run_topic_batch(
+    vault: &mut crate::storage::Vault,
+    action: TopicBatchAction,
+    ids: Vec<String>,
+) -> Vec<TopicBatchResult> {
+    let mut seen = std::collections::HashSet::new();
+    ids.into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .map(|id| {
+            let result = match action {
+                TopicBatchAction::Prepare => vault.prepare_topic_task(&id).map(|_| ()),
+                TopicBatchAction::ApplyTask => vault.apply_topic_task(&id).map(|_| ()),
+                TopicBatchAction::ApplyDraft => vault.apply_topic_draft(&id).map(|_| ()),
+            };
+            TopicBatchResult { id, error: result.err() }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use crate::storage::{MemoryInput, RepositoryInput, Vault};
+
+    #[test]
+    fn batches_apply_valid_updates_around_a_conflicting_item() {
+        let root = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(root.path()).unwrap();
+        let repo = vault.add_repository(RepositoryInput {
+            name: "batch".into(),
+            remote: "https://github.com/example/batch".into(),
+        }).unwrap();
+        let memory = vault.save(MemoryInput {
+            id: None,
+            repository_id: repo.id.clone(),
+            title: "来源".into(),
+            kind: "决策".into(),
+            tags: vec![],
+            markdown: "## 结论\n原始结论".into(),
+            related_ids: vec![],
+            revision: None,
+            source: None,
+        }).unwrap();
+        let input = |title: &str| TopicInput {
+            id: None,
+            repository_id: repo.id.clone(),
+            title: title.into(),
+            content: "旧结论".into(),
+            memory_ids: vec![memory.summary.id.clone()],
+            revision: None,
+        };
+        let topics: Vec<_> = ["主题一", "主题二", "主题三"].into_iter()
+            .map(|title| vault.save_topic(input(title)).unwrap()).collect();
+        let mut ids: Vec<_> = topics.iter().map(|topic| topic.id.clone()).collect();
+        ids.push(ids[0].clone());
+        let prepared = run_topic_batch(&mut vault, TopicBatchAction::Prepare, ids);
+        assert_eq!(prepared.len(), 3);
+        assert!(prepared.iter().all(|item| item.error.is_none()));
+
+        let snapshot = vault.topic_tasks(Some(&repo.id)).unwrap();
+        let task_ids: Vec<_> = topics.iter().map(|topic| {
+            snapshot.iter().find(|task| task.topic_id == topic.id).unwrap().id.clone()
+        }).collect();
+        for id in &task_ids {
+            vault.claim_topic_task(id, "minimax", false).unwrap();
+            vault.submit_topic_task(id, "minimax", "核对后的结论").unwrap();
+        }
+        vault.save_topic(TopicInput {
+            id: Some(topics[1].id.clone()),
+            revision: Some(topics[1].revision),
+            content: "用户另行更新".into(),
+            ..input("主题二")
+        }).unwrap();
+
+        let result = run_topic_batch(&mut vault, TopicBatchAction::ApplyTask, task_ids.clone());
+        assert!(result[0].error.is_none());
+        assert!(result[1].error.as_deref().unwrap().contains("变更"));
+        assert!(result[2].error.is_none());
+        assert_eq!(vault.topic_task(&task_ids[1]).unwrap().status, "conflict");
+        assert_eq!(vault.topic(&topics[1].id).unwrap().content, "用户另行更新");
+        assert_eq!(vault.topic(&topics[2].id).unwrap().content, "核对后的结论");
+    }
+}
 #[tauri::command]
 pub async fn topic_task_list(
     repository_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<TopicTask>, String> {
-    state
+    let tasks = state
         .vault
         .lock()
         .map_err(|e| e.to_string())?
         .as_ref()
         .ok_or("请先打开记忆库")?
-        .topic_tasks(repository_id.as_deref())
+        .topic_tasks(repository_id.as_deref())?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(tasks.into_iter().filter(|task| seen.insert(task.topic_id.clone())).collect())
 }
 #[tauri::command]
 pub async fn topic_task_claim(
@@ -304,6 +415,7 @@ mod tests {
             .unwrap();
         let source = ArchiveSource {
             completed_at: Some("2026-12-03T10:00:00Z".into()),
+            client: None,
             source_id: "codex:ui:1".into(),
             session_id: "ui".into(),
             turn_id: "1".into(),

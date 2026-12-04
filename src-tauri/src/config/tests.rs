@@ -161,6 +161,9 @@ fn archive_sources_are_deduplicated_but_an_explicit_disabled_empty_selection_is_
         ["codex", "harness"]
     );
     let mut input = update_input(&store);
+    input.archive_sources = ["antigravity-app", "codex-cli", "antigravity-cli"].map(str::to_owned).to_vec();
+    assert_eq!(store.update(input).unwrap().archive_sources, ["codex-cli", "antigravity-cli", "antigravity-app"]);
+    let mut input = update_input(&store);
     input.archive_sources.clear();
     assert!(store.update(input).unwrap().archive_sources.is_empty());
 }
@@ -191,7 +194,7 @@ fn fixture() -> tempfile::TempDir {
 fn update_input(store: &SettingsStore) -> UpdateSettings {
     let current = store.config();
     UpdateSettings {
-        chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), repository_mode: "git".into(), repository_roots: Vec::new(),
+        chat_backend: "api".into(), codex_cli_path: String::new(), codex_cli_model: String::new(), minimax_cli: Default::default(), gemini_cli: Default::default(), antigravity_cli: Default::default(), repository_mode: "git".into(), repository_roots: Vec::new(),
         chat: ServiceInput {
             provider: None,
             base_url: current.chat.base_url.clone(),

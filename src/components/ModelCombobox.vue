@@ -26,6 +26,8 @@ const attrs = useAttrs();
 const trigger = ref<HTMLButtonElement>();
 const searchInput = ref<HTMLInputElement>();
 const dropdown = ref<HTMLElement>();
+const portalTarget = ref<HTMLElement | string>('body');
+const dropdownStyle = ref<Record<string, string>>({});
 const opened = ref(false);
 const query = ref('');
 const activeIndex = ref(0);
@@ -47,16 +49,44 @@ watch(() => props.disabled, disabled => {
 });
 watch(filteredOptions, list => {
   activeIndex.value = list.length ? Math.min(activeIndex.value, list.length - 1) : 0;
+  if (opened.value) positionMenu();
 });
+
+function positionMenu() {
+  const button = trigger.value!;
+  const rect = button.getBoundingClientRect();
+  const style = getComputedStyle(button);
+  const theme = Object.fromEntries(
+    ['--bg', '--fg', '--line', '--muted', '--faint', '--soft', '--side', '--accent-line', '--accent-text', '--glass-shadow', '--font-size-body', '--font-size-label', '--font']
+      .map(name => [name, style.getPropertyValue(name)]),
+  );
+  const margin = 8;
+  const gap = 6;
+  const desired = 18 + (props.searchable ? 46 : 0) + Math.min(210, Math.max(1, filteredOptions.value.length) * 40);
+  const below = Math.max(0, window.innerHeight - rect.bottom - gap - margin);
+  const above = Math.max(0, rect.top - gap - margin);
+  const upwards = below < desired && above > below;
+  const width = Math.min(rect.width, window.innerWidth - margin * 2);
+  dropdownStyle.value = {
+    ...theme,
+    colorScheme: style.colorScheme,
+    left: `${Math.min(Math.max(margin, rect.left), window.innerWidth - width - margin)}px`,
+    width: `${width}px`,
+    maxHeight: `${upwards ? above : below}px`,
+    ...(upwards ? { bottom: `${window.innerHeight - rect.top + gap}px` } : { top: `${rect.bottom + gap}px` }),
+  };
+}
 
 async function openMenu() {
   if (props.disabled) return;
+  portalTarget.value = trigger.value!.closest<HTMLElement>('dialog[open]') ?? document.body;
   query.value = '';
   const current = props.options.findIndex(item => item.value === props.modelValue);
   activeIndex.value = current >= 0 ? current : 0;
+  positionMenu();
   opened.value = true;
   await nextTick();
-  if (props.searchable) searchInput.value?.focus({ preventScroll: true });
+  (props.searchable ? searchInput.value : dropdown.value)?.focus({ preventScroll: true });
 }
 
 function closeMenu(restoreFocus = false) {
@@ -96,7 +126,7 @@ function onDropdownKeydown(event: KeyboardEvent) {
     return;
   }
   if (event.key === 'Tab') {
-    closeMenu(false);
+    closeMenu(true);
     return;
   }
   const list = filteredOptions.value;
@@ -110,6 +140,12 @@ function onDropdownKeydown(event: KeyboardEvent) {
   } else if (event.key === 'Enter') {
     event.preventDefault();
     selectOption(list[activeIndex.value]);
+    return;
+  }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    void nextTick(() => {
+      dropdown.value?.querySelector('.model-combobox-option.active')?.scrollIntoView({ block: 'nearest' });
+    });
   }
 }
 
@@ -121,8 +157,25 @@ function onPointerOutside(event: PointerEvent) {
   }
 }
 
-onMounted(() => document.addEventListener('pointerdown', onPointerOutside));
-onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerOutside));
+function onPageScroll(event: Event) {
+  if (event.target instanceof Node && dropdown.value?.contains(event.target)) return;
+  if (opened.value) closeMenu(true);
+}
+
+function onResize() {
+  if (opened.value) positionMenu();
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onPointerOutside);
+  window.addEventListener('scroll', onPageScroll, true);
+  window.addEventListener('resize', onResize);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onPointerOutside);
+  window.removeEventListener('scroll', onPageScroll, true);
+  window.removeEventListener('resize', onResize);
+});
 </script>
 
 <template>
@@ -145,7 +198,17 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerOutsi
       <ChevronDown :size="15" aria-hidden="true" />
     </button>
 
-    <div v-if="opened" ref="dropdown" class="model-combobox-dropdown" @keydown="onDropdownKeydown">
+  </div>
+  <Teleport :to="portalTarget">
+    <div
+      v-if="opened"
+      ref="dropdown"
+      class="model-combobox-dropdown"
+      :style="dropdownStyle"
+      :data-testid="attrs['data-testid'] ? `${attrs['data-testid']}-options` : undefined"
+      tabindex="-1"
+      @keydown="onDropdownKeydown"
+    >
       <div v-if="searchable" class="model-combobox-search">
         <Search :size="14" aria-hidden="true" />
         <input
@@ -163,6 +226,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerOutsi
           :key="option.value || '__empty__'"
           type="button"
           role="option"
+          tabindex="-1"
           class="model-combobox-option"
           :class="{ selected: option.value === modelValue, active: index === activeIndex }"
           :aria-selected="option.value === modelValue"
@@ -178,7 +242,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerOutsi
         <p v-if="!filteredOptions.length" class="model-combobox-empty">未匹配到模型，可使用下方手动输入</p>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -205,15 +269,22 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerOutsi
 .model-combobox-trigger > svg { flex-shrink: 0; color: var(--muted); }
 .model-combobox-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-combobox-dropdown {
-  margin-top: 8px;
+  position: fixed;
+  z-index: 10000;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   padding: 8px;
   border: 1px solid var(--accent-line);
   border-radius: 12px;
   background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
   box-shadow: var(--glass-shadow);
 }
 .model-combobox-search {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
@@ -223,17 +294,20 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerOutsi
   margin-bottom: 6px;
 }
 .model-combobox-search > svg { color: var(--muted); flex-shrink: 0; }
-.model-combobox-search input {
+.model-combobox-search input,
+.model-combobox-search input:focus {
   width: 100%;
+  min-height: 24px;
   border: 0;
   outline: 0;
+  box-shadow: none;
   padding: 0;
   background: transparent;
   color: var(--fg);
   font-size: var(--font-size-label);
 }
 .model-combobox-search input::placeholder { color: var(--faint); }
-.model-combobox-list { max-height: 210px; overflow-y: auto; display: grid; gap: 2px; }
+.model-combobox-list { min-height: 0; max-height: 210px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 2px; }
 .model-combobox-option {
   width: 100%;
   display: flex;

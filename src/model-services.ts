@@ -9,9 +9,15 @@ export interface ServiceDraft {
   clearKey: boolean;
 }
 
+export const miniMaxEndpoints = [
+  { value: 'https://api.minimax.cn/v1', label: '中国站' },
+  { value: 'https://api.minimax.io/v1', label: '国际站' },
+];
+
 export const providers = [
   { value: 'openai' as const, label: 'OpenAI', description: '官方模型服务', baseUrl: 'https://api.openai.com/v1' },
   { value: 'deepseek' as const, label: 'DeepSeek', description: '官方模型服务', baseUrl: 'https://api.deepseek.com' },
+  { value: 'minimax' as const, label: 'MiniMax', description: '官方聊天模型服务', baseUrl: miniMaxEndpoints[0].value },
   { value: 'aihubmix' as const, label: 'AiHubMix', description: '聚合模型服务', baseUrl: 'https://aihubmix.com/v1' },
   { value: 'custom' as const, label: '自定义', description: 'OpenAI 兼容服务', baseUrl: '' },
 ];
@@ -26,6 +32,11 @@ export const chatModels = {
   deepseek: [
     { value: 'deepseek-flash', label: 'DeepSeek V4.1 Flash' },
     { value: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
+  ],
+  minimax: [
+    { value: 'MiniMax-M3.1-Flash', label: 'MiniMax M3.1 Flash' },
+    { value: 'MiniMax-M4', label: 'MiniMax M4' },
+    { value: 'MiniMax-M3', label: 'MiniMax M3' },
   ],
   aihubmix: [
     { value: 'gpt-4o-mini', label: 'gpt-4o-mini' },
@@ -45,7 +56,7 @@ export const aihubmixEmbeddingModels = [
 
 export const modelPresets = {
   chat: chatModels,
-  embedding: { openai: embeddingModels, deepseek: [], aihubmix: aihubmixEmbeddingModels, custom: [] },
+  embedding: { openai: embeddingModels, deepseek: [], minimax: [], aihubmix: aihubmixEmbeddingModels, custom: [] },
 };
 
 export interface ProviderKeyGuide {
@@ -87,6 +98,19 @@ export const providerKeyGuides: Record<ServiceProvider, ProviderKeyGuide> = {
     docsTitle: '接口文档 · DeepSeek 开放平台',
     docsUrl: 'https://api-docs.deepseek.com/',
   },
+  minimax: {
+    provider: 'minimax',
+    label: 'MiniMax',
+    steps: [
+      { title: '选择站点', detail: '在知迹选择与你的 MiniMax API Key 对应的中国站或国际站。' },
+      { title: '获取 API Key', detail: '在对应站点的 MiniMax 开放平台创建密钥，或使用支持聊天 API 的订阅密钥。' },
+      { title: '测试并保存', detail: '将密钥填入知迹，选择有权限的聊天模型，测试后保存。' },
+    ],
+    consoleLabel: '打开 MiniMax 中国站',
+    consoleUrl: 'https://platform.minimax.cn/user-center/basic-information/interface-key',
+    docsTitle: 'OpenAI 兼容接口 · MiniMax 文档',
+    docsUrl: 'https://platform.minimax.cn/docs/api-reference/text-openai-api',
+  },
   aihubmix: {
     provider: 'aihubmix',
     label: 'AiHubMix',
@@ -123,8 +147,10 @@ export function normalizedEndpoint(value: string): string {
 
 export function createServiceDraft(kind: ServiceKind, saved?: ServiceConfig, provider?: ServiceProvider): ServiceDraft {
   const baseUrl = normalizedEndpoint(saved?.baseUrl ?? '');
-  const inferred = providers.find(item => item.value !== 'custom' &&
-    (baseUrl === item.baseUrl || item.value === 'deepseek' && baseUrl === `${item.baseUrl}/v1`))?.value ?? 'custom';
+  const inferred = providers.find(item => {
+    if (item.value === 'minimax') return kind === 'chat' && miniMaxEndpoints.some(endpoint => endpoint.value === baseUrl);
+    return item.value !== 'custom' && (baseUrl === item.baseUrl || item.value === 'deepseek' && baseUrl === `${item.baseUrl}/v1`);
+  })?.value ?? 'custom';
   const selected = provider ?? saved?.provider ?? (saved ? inferred : 'openai');
   return {
     provider: selected,

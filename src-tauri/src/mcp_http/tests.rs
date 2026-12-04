@@ -31,7 +31,7 @@ async fn a_failed_start_can_be_seen_in_status_and_retried() {
 
     drop(occupied);
     let status = server
-        .start_at(&address, options(directory.path()))
+        .start_at("127.0.0.1:0", options(directory.path()))
         .await
         .unwrap();
     assert!(status.running);

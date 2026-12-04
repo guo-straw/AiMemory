@@ -10,6 +10,24 @@ use std::{
 
 pub(crate) mod access;
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CodexSurface { Cli, App, Unknown }
+
+impl CodexSurface {
+    pub fn source(self) -> &'static str {
+        match self { Self::Cli => "codex-cli", Self::App => "codex-app", Self::Unknown => "codex" }
+    }
+
+    pub fn from_metadata(meta: &Value) -> Self {
+        match (meta["originator"].as_str(), meta["source"].as_str()) {
+            (Some("Codex Desktop" | "codex-desktop"), _) => Self::App,
+            (Some("codex-tui" | "codex-exec" | "codex_cli_rs" | "codex-cli"), _) | (_, Some("cli" | "exec")) => Self::Cli,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexTurn {
@@ -23,6 +41,8 @@ pub struct CodexTurn {
     pub user_text: String,
     pub assistant_text: String,
     pub session_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_surface: Option<CodexSurface>,
     #[serde(default)]
     pub submission_receipt: Option<String>,
     #[serde(default)]
@@ -87,6 +107,8 @@ struct SessionIdentity {
     remote: Option<String>,
     eligible: bool,
     created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    surface: Option<CodexSurface>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -208,7 +230,15 @@ pub fn read_rollout(
             warnings: Vec::new(),
         });
     }
-    read_range(path, &mut file, cursor, length, Some(enabled_at))
+    let mut cursor = cursor.clone();
+    if let Some(session) = cursor.session.as_mut().filter(|session| session.surface.is_none()) {
+        let mut first = String::new();
+        BufReader::new(&mut file).read_line(&mut first).map_err(|e| e.to_string())?;
+        if let Ok(event) = serde_json::from_str::<Value>(&first) {
+            session.surface = Some(CodexSurface::from_metadata(&event["payload"]));
+        }
+    }
+    read_range(path, &mut file, &cursor, length, Some(enabled_at))
 }
 
 fn read_range(
@@ -401,6 +431,7 @@ fn process_event(
                     user_text,
                     assistant_text,
                     session_path: path.display().to_string(),
+                    codex_surface: session.surface,
                     submission_receipt: active.submission_receipt,
                     claim_receipts: active.claim_receipts,
                     code_repositories,
@@ -532,6 +563,7 @@ fn set_session(cursor: &mut RolloutCursor, event: &Value) {
         cwd: meta["cwd"].as_str().unwrap_or_default().to_string(),
         remote: meta["git"]["repository_url"].as_str().map(str::to_string),
         eligible,
+        surface: Some(CodexSurface::from_metadata(meta)),
         created_at: meta["timestamp"]
             .as_str()
             .and_then(|text| DateTime::parse_from_rfc3339(text).ok())

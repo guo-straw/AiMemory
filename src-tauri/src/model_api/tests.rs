@@ -188,6 +188,7 @@ fn turn() -> CodexTurn {
         user_text: "每两秒查询任务，终态停止。".into(),
         assistant_text: "页面卸载时清理计时器。".into(),
         session_path: "/sessions/session.jsonl".into(),
+        codex_surface: None,
         code_repositories: Vec::new(),
         produced_files: Default::default(),
     }
@@ -536,6 +537,15 @@ fn deepseek_protocol_depends_on_endpoint_not_model_name() {
     assert!(is_deepseek_endpoint("https://api.deepseek.com/v1"));
     assert!(!is_deepseek_endpoint("https://aihubmix.com/v1"));
     assert!(!is_deepseek_endpoint("https://api.deepseek.com.example/v1"));
+}
+
+#[test]
+fn minimax_official_endpoints_and_fenced_json() {
+    assert!(is_minimax_endpoint("https://api.minimax.cn/v1"));
+    assert!(is_minimax_endpoint("https://api.minimax.io/v1"));
+    assert!(!is_minimax_endpoint("https://api.minimax.io.example/v1"));
+    assert_eq!(unfenced_json("\n```json\n{\"memories\": []}\n```\n"), "{\"memories\": []}");
+    assert_eq!(unfenced_json("说明\n```json\n{}\n```"), "说明\n```json\n{}\n```");
 }
 
 #[test]

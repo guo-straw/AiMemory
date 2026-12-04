@@ -142,6 +142,7 @@ let memberQuote = '还是使用在线 api 吧';
 let memberReadHook = null;
 let ruleWriteShouldFail = false;
 let manualRuleWritten = false;
+let batchFixture = false;
 
 const sampleTopics = [
   {
@@ -173,6 +174,8 @@ const sampleTasks = [
   },
 ];
 
+const configuredMcpTargets = new Set();
+
 async function handleInvoke(command, args) {
   if (command === 'plugin:dialog|open') return nextChosenDir;
   if (command === 'api_models') return ['gpt-4o-mini', 'deepseek-v4.1-flash'];
@@ -181,8 +184,29 @@ async function handleInvoke(command, args) {
   if (command === 'codex_cli_inspect') return { path: args.path, version: 'codex 0.5.0', loginStatus: 'Logged in using ChatGPT' };
   if (command === 'codex_cli_models') return ['gpt-5.4', 'gpt-5.4-mini'];
   if (command === 'codex_cli_test') return '当前模型测试成功';
+  if (command === 'minimax_cli_scan') return [{ path: '/opt/homebrew/bin/mcode', version: 'mcode 0.6.9', loginStatus: '' }];
+  if (command === 'minimax_cli_inspect') return { path: args.path, version: 'mcode 0.6.9', loginStatus: '' };
+  if (command === 'minimax_cli_models') return ['minimax_oauth/MiniMax-M4'];
+  if (command === 'minimax_cli_test') return '当前模型测试成功';
+  if (command === 'gemini_cli_scan') return [{ path: '/opt/homebrew/bin/gemini', version: 'Gemini CLI 0.72.0', loginStatus: '' }];
+  if (command === 'gemini_cli_inspect') return { path: args.path, version: 'Gemini CLI 0.72.0', loginStatus: '' };
+  if (command === 'gemini_cli_models') return ['gemini-2.5-pro'];
+  if (command === 'gemini_cli_test') return '当前模型测试成功';
+  if (command === 'antigravity_cli_scan') return [{ path: '/Users/test-user/.local/bin/agy', version: 'Antigravity CLI 1.5.24', loginStatus: '' }];
+  if (command === 'antigravity_cli_inspect') return { path: args.path, version: 'Antigravity CLI 1.5.24', loginStatus: '' };
+  if (command === 'antigravity_cli_models') return ['gemini-4-hydrogen-high'];
+  if (command === 'antigravity_cli_test') return '当前模型测试成功';
   if (command === 'mcp_http_status') return { running: mcpRunning, url: 'http://127.0.0.1:37241/mcp' };
+  if (command === 'gemini_desktop_mcp_command') return "'/Applications/KnowTrace Dev.app/Contents/MacOS/knowtrace' --gemini-mcp 37241";
   if (command === 'mcp_info') return { dataDirectory: '/data', vaultRoot: '/vault' };
+  if (command === 'repository_link_checkout') return { id: args.id, name: '第二个仓库', remote: 'https://github.com/example/other', root: args.path, memoryCount: 0 };
+  if (command === 'mcp_config_preview' || command === 'mcp_config_apply') {
+    const suffix = { codex: '/.codex/config.toml', minimax: '/.mcp.json', antigravity: '/.agents/mcp_config.json' }[args.target.client];
+    const { client, scope, projectPath } = args.target;
+    const key = JSON.stringify({ client, scope, projectPath });
+    if (command === 'mcp_config_apply') configuredMcpTargets.add(key);
+    return { path: `${args.target.projectPath}${suffix}`, serverName: 'knowtrace', snippet: 'url = "http://127.0.0.1:37241/mcp"', action: configuredMcpTargets.has(key) ? 'configured' : 'append', revision: 'snapshot' };
+  }
   if (command === 'check_mcp_rules') {
     return {
       path: args.client === 'codex' ? '/Users/test-user/.codex/AGENTS.md' : '/Users/test-user/.dsh/AGENTS.md',
@@ -199,9 +223,16 @@ async function handleInvoke(command, args) {
   }
   if (command === 'topic_draft_list') return [{ id:'DRAFT-1',repositoryId:'repo-1',title:'待审草稿',content:'草稿内容',memoryIds:['MEM-1','MEM-2'],sourceRevisions:['r1','r2'],status:'review',topicId:null,createdAt:'2026-12-03T10:00:00Z' }];
   if (command === 'topic_draft_apply') return sampleTopics[0];
-  if (command === 'topic_list') return sampleTopics;
+  if (command === 'topic_list') return batchFixture ? [
+    ...sampleTopics,
+    { ...sampleTopics[0], id: 'TOP-2', title: '冲突主题' },
+  ] : sampleTopics;
   if (command === 'topic_read') return sampleTopics[0];
-  if (command === 'topic_task_list') return sampleTasks;
+  if (command === 'topic_task_list') return batchFixture ? [
+    ...sampleTasks,
+    { ...sampleTasks[0], id: 'TASK-2', topicId: 'TOP-2' },
+  ] : sampleTasks;
+  if (command === 'topic_batch') return args.ids.map(id => ({ id, error: id === 'TASK-2' ? '主题或来源已变更' : null }));
   if (command === 'topic_task_prepare') return sampleTasks[0];
   if (command === 'topic_task_apply') return { ...sampleTopics[0], content: sampleTasks[0].proposal, revision: 6, stale: false };
   if (command === 'topic_context') return { text: '[MEM-1] 向量服务保留在线 API：使用在线 API', estimatedTokens: 18, maxChars: args.maxChars, truncated: false };
@@ -369,12 +400,69 @@ try {
   clickNode(byId(sp.root, 'close-key-guide')); await settle();
   assert.equal(byId(sp.root, 'api-key-guide-drawer'), undefined);
 
+  clickNode(byId(sp.root, 'chat-provider-minimax')); await settle();
+  assert.ok(byId(sp.root, 'minimax-region'));
+  inputNode(byId(sp.root, 'chat-api-key'), 'minimax-test-key'); await settle();
+  clickNode(byId(sp.root, 'minimax-region')); await settle();
+  const international = [...nodes(byId(body, 'minimax-region-options'))].find(node => node.props.title === '国际站');
+  clickNode(international); await settle();
+  assert.equal(byId(sp.root, 'chat-api-key').value, '');
+  inputNode(byId(sp.root, 'chat-api-key'), 'minimax-global-test-key'); await settle();
+  clickNode(byId(sp.root, 'test-chat')); await settle();
+  assert.equal(calls.filter(call => call.command === 'api_test').at(-1).args.input.baseUrl, 'https://api.minimax.io/v1');
+
   clickNode(byId(sp.root, 'chat-backend-codexCli')); await settle();
   assert.ok(calls.some(c => c.command === 'codex_cli_scan'));
   assert.match(text(byId(sp.root, 'codex-cli-status')), /已登录/);
   clickNode(byId(sp.root, 'codex-cli-test')); await settle();
   assert.equal(text(byId(sp.root, 'codex-cli-test-result')), '当前模型测试成功');
   assert.match(text(byId(sp.root, 'codex-cli-test-usage')), /归档统计/);
+
+  assert.match(text(byId(sp.root, 'chat-backend-codexCli')), /^CLI$/);
+  clickNode(byId(sp.root, 'cli-provider-minimax')); await settle();
+  assert.match(text(byId(sp.root, 'codex-cli-status')), /mcode 0\.6\.9/);
+  assert.doesNotMatch(text(byId(sp.root, 'codex-cli-status')), /已登录/);
+  clickNode(byId(sp.root, 'codex-cli-fetch-models')); await settle();
+  clickNode(byId(sp.root, 'codex-cli-test')); await settle();
+  assert.deepEqual(calls.findLast(call => call.command === 'minimax_cli_test').args, { path: '/opt/homebrew/bin/mcode', model: '' });
+  clickNode(byId(sp.root, 'save-settings')); await settle();
+  assert.equal(saves.at(-1).chatBackend, 'minimaxCli');
+  assert.deepEqual(saves.at(-1).minimaxCli, { path: '/opt/homebrew/bin/mcode', model: '' });
+  clickNode(byId(sp.root, 'cli-provider-gemini')); await settle();
+  assert.match(text(byId(sp.root, 'codex-cli-status')), /Gemini CLI 0\.72\.0/);
+  clickNode(byId(sp.root, 'codex-cli-fetch-models')); await settle();
+  clickNode(byId(sp.root, 'codex-cli-model')); await settle();
+  const geminiMenu = byId(body, 'codex-cli-model-options');
+  assert.ok(geminiMenu);
+  assert.equal(byId(sp.root, 'codex-cli-model-options'), undefined);
+  assert.equal(geminiMenu.props.style.top, '46px');
+  clickNode([...nodes(geminiMenu)].find(node => node.props.role === 'option' && text(node).includes('gemini-2.5-pro')));
+  await settle();
+  assert.equal(byId(body, 'codex-cli-model-options'), undefined);
+  clickNode(byId(sp.root, 'codex-cli-test')); await settle();
+  assert.deepEqual(calls.findLast(call => call.command === 'gemini_cli_test').args, { path: '/opt/homebrew/bin/gemini', model: 'gemini-2.5-pro' });
+  clickNode(byId(sp.root, 'save-settings')); await settle();
+  assert.equal(saves.at(-1).chatBackend, 'geminiCli');
+  assert.deepEqual(saves.at(-1).geminiCli, { path: '/opt/homebrew/bin/gemini', model: 'gemini-2.5-pro' });
+  clickNode(byId(sp.root, 'cli-provider-antigravity')); await settle();
+  assert.match(text(byId(sp.root, 'codex-cli-status')), /Antigravity CLI 1\.5\.24/);
+  clickNode(byId(sp.root, 'codex-cli-fetch-models')); await settle();
+  clickNode(byId(sp.root, 'codex-cli-model')); await settle();
+  const agyOption = [...nodes(byId(body, 'codex-cli-model-options'))].find(node => node.props.role === 'option' && text(node).includes('gemini-4-hydrogen-high'));
+  clickNode(agyOption); await settle();
+  clickNode(byId(sp.root, 'codex-cli-test')); await settle();
+  assert.deepEqual(calls.findLast(call => call.command === 'antigravity_cli_test').args, { path: '/Users/test-user/.local/bin/agy', model: 'gemini-4-hydrogen-high' });
+  clickNode(byId(sp.root, 'save-settings')); await settle();
+  assert.equal(saves.at(-1).chatBackend, 'antigravityCli');
+  assert.deepEqual(saves.at(-1).antigravityCli, { path: '/Users/test-user/.local/bin/agy', model: 'gemini-4-hydrogen-high' });
+  clickNode(byId(sp.root, 'chat-backend-api')); await settle();
+  assert.equal(text(byId(sp.root, 'test-chat')).trim(), '测试所选模型');
+  clickNode(byId(sp.root, 'chat-backend-codexCli')); await settle();
+  assert.equal(byId(sp.root, 'cli-provider-antigravity').props['aria-pressed'], true);
+  assert.match(text(byId(sp.root, 'codex-cli-model')), /gemini-4-hydrogen-high/);
+  assert.equal(text(byId(sp.root, 'codex-cli-test')).trim(), '测试所选模型');
+  clickNode(byId(sp.root, 'cli-provider-codex')); await settle();
+  assert.match(text(byId(sp.root, 'codex-cli-status')), /已登录/);
 
   clickNode(byId(sp.root, 'settings-tab-library')); await settle();
   clickNode(byId(sp.root, 'repository-mode-folder')); await settle();
@@ -405,10 +493,69 @@ try {
 
   // 2. McpConnection: rule write failure drawer -> copy / failed check / manual verify written=true close & focus restore -> retry success
   ruleWriteShouldFail = true;
-  const mcp = mount(McpConnection, { workspaceRoot: '/vault', repositoryRoots: [{ id: 'folder-abc', path: '/project' }] });
+  const project = { id: 'folder-abc', name: '示例仓库', remote: '', root: '/project', memoryCount: 0 };
+  const mcp = mount(McpConnection, { workspaceRoot: '/vault', repositories: [project] });
   await settle();
-  assert.match(text(mcp.root), /MCP 服务运行中 · 尚无写回记录/);
-  assert.doesNotMatch(text(mcp.root), /MCP 已连通/);
+  assert.equal(text(byId(mcp.root, 'mcp-http-status')), '运行中');
+  assert.doesNotMatch(text(mcp.root), /尚无写回记录|配置目录|连接器 → 自定义 → 本地 MCP/);
+  assert.equal(text(byId(mcp.root, 'mcp-project-repository')), '示例仓库');
+  assert.equal(text(byId(mcp.root, 'mcp-rule-scope')), '项目级');
+  assert.ok(byId(mcp.root, 'mcp-write-rule-harness'));
+  assert.equal(byId(mcp.root, 'mcp-detail-dialog'), undefined);
+  const scopeHelp = byId(mcp.root, 'mcp-scope-help');
+  const scopeTooltip = [...nodes(scopeHelp)].find(node => node.props.role === 'tooltip');
+  assert.match(text(scopeTooltip), /MiniMax Code 仅支持项目级/);
+  assert.equal(byAriaLabel(scopeHelp, '写入范围说明').props['aria-describedby'], scopeTooltip.props.id);
+  assert.ok(byAriaLabel(byId(mcp.root, 'mcp-harness-help'), 'DeepSeek Harness 接入说明'));
+  assert.equal(byId(mcp.root, 'minimax-cli-config'), undefined);
+  assert.equal(text(byId(mcp.root, 'mcp-config-state-gemini-app')), '客户端 · 本地 MCP');
+  assert.equal(byId(mcp.root, 'mcp-client-gemini'), undefined);
+  assert.ok(byId(mcp.root, 'mcp-harness-copy-address'));
+
+  const openDetail = async id => { clickNode(byId(mcp.root, id)); await settle(); };
+  const closeDetail = async () => { clickNode(byId(mcp.root, 'mcp-close-detail')); await settle(); };
+  await openDetail('mcp-service-details');
+  assert.match(text(byId(mcp.root, 'mcp-detail-dialog')), /配置目录.*\/data/);
+  await closeDetail();
+  await openDetail('mcp-details-minimax');
+  const miniMaxConfig = [...nodes(byId(mcp.root, 'minimax-cli-config'))].find(node => node.tag === 'textarea');
+  assert.deepEqual(JSON.parse(miniMaxConfig.value), { mcpServers: { knowtrace: { type: 'http', url: 'http://127.0.0.1:37241/mcp' } } });
+  await closeDetail();
+  await openDetail('mcp-details-gemini');
+  assert.match(text(byId(mcp.root, 'mcp-detail-dialog')), /连接器 → 自定义 → 本地 MCP/);
+  assert.equal(byAriaLabel(mcp.root, 'Gemini 本地 MCP 启动命令').value, "'/Applications/KnowTrace Dev.app/Contents/MacOS/knowtrace' --gemini-mcp 37241");
+  assert.ok(byId(mcp.root, 'mcp-gemini-copy-command'));
+  assert.ok(byId(mcp.root, 'mcp-gemini-export'));
+  await closeDetail();
+  assert.equal(globalThis.document.activeElement, byId(mcp.root, 'mcp-details-gemini'));
+  for (const client of ['codex', 'minimax']) {
+    const configure = byId(mcp.root, `mcp-configure-${client}`);
+    assert.equal(text(byId(mcp.root, `mcp-config-state-${client}`)), '未配置');
+    const previousWrites = calls.filter(call => call.command === 'mcp_config_apply').length;
+    clickNode(configure); await settle();
+    const dialog = byId(mcp.root, 'mcp-config-preview-dialog');
+    assert.ok(dialog);
+    assert.match(text(byId(dialog, 'mcp-config-target')), ({ codex: /\/project\/\.codex\/config\.toml/, minimax: /\/project\/\.mcp\.json/ })[client]);
+    assert.equal(calls.filter(call => call.command === 'mcp_config_apply').length, previousWrites);
+    clickNode(byId(dialog, 'mcp-config-confirm')); await settle();
+    assert.deepEqual(calls.findLast(call => call.command === 'mcp_config_apply').args, { target: { client, scope: 'project', projectPath: '/project' }, revision: 'snapshot' });
+    assert.match(text(byId(mcp.root, 'mcp-config-notice')), /已写入并回读确认/);
+    assert.equal(byId(mcp.root, 'mcp-config-preview-dialog'), undefined);
+    assert.equal(text(byId(mcp.root, `mcp-config-state-${client}`)), '已配置');
+    assert.equal(text(byId(mcp.root, `mcp-configure-${client}`)).trim(), '查看配置');
+  }
+  configuredMcpTargets.delete(JSON.stringify({ client: 'minimax', scope: 'project', projectPath: '/project' }));
+  clickNode(byId(mcp.root, 'mcp-refresh-status')); await settle();
+  assert.equal(text(byId(mcp.root, 'mcp-config-state-minimax')), '未配置');
+  clickNode(byId(mcp.root, 'mcp-rule-scope')); await settle();
+  const userOption = [...nodes(byId(body, 'mcp-rule-scope-options'))].find(node => node.props.title === '用户级');
+  clickNode(userOption); await settle();
+  assert.equal(byId(mcp.root, 'mcp-project-repository'), undefined);
+  assert.equal(byId(mcp.root, 'mcp-write-rule-minimax'), undefined);
+  assert.equal(byId(mcp.root, 'mcp-rule-state-minimax'), undefined);
+  assert.equal(text(byId(mcp.root, 'mcp-config-state-minimax')), '仅项目级');
+  assert.equal(text(byId(mcp.root, 'mcp-rule-state-harness')), '待写入');
+  assert.equal(text(byId(mcp.root, 'mcp-config-state-codex')), '未配置');
   const initialRuleText = '<!-- KnowTrace managed rules begin -->\nrule\n<!-- KnowTrace managed rules end -->';
   clickNode(byId(mcp.root, 'mcp-write-rule-harness')); await settle();
   assert.ok(byId(mcp.root, 'mcp-rule-failure-drawer'));
@@ -457,22 +604,46 @@ try {
   clickNode(byId(mcp.root, 'mcp-retry-write-rule')); await settle();
   assert.equal(byId(mcp.root, 'mcp-rule-failure-drawer'), undefined);
   assert.equal(text(byId(mcp.root, 'mcp-rule-state-harness')), '已写入');
+  assert.equal(text(byId(mcp.root, 'mcp-write-rule-harness')).trim(), '更新规则');
   assert.ok(globalThis.document.activeElement === byId(mcp.root, 'mcp-write-rule-harness'));
   assert.match(text(mcp.root), /DeepSeek Harness 规则已写入/);
   clickNode(byId(mcp.root, 'mcp-rule-scope')); await settle();
   const options = byId(body, 'mcp-rule-scope-options');
-  const projectOption = [...nodes(options)].find(node => node.props.title === '写入范围：当前项目');
+  const projectOption = [...nodes(options)].find(node => node.props.title === '项目级');
   clickNode(projectOption); await settle();
+  assert.equal(text(byId(mcp.root, 'mcp-project-repository')), '示例仓库');
   assert.doesNotMatch(text(mcp.root), /DeepSeek Harness 规则已写入/, 'changing rule scope must clear old success feedback');
+  clickNode(byId(mcp.root, 'mcp-write-rule-minimax')); await settle();
+  assert.deepEqual(calls.filter(call => call.command === 'write_mcp_rules').at(-1).args, { client: 'minimax', scope: 'project', projectPath: '/project' });
   ruleWriteShouldFail = true;
   clickNode(byId(mcp.root, 'mcp-write-rule-harness')); await settle();
   assert.equal(text(byId(mcp.root, 'mcp-rule-state-harness')), '写入失败');
   assert.doesNotMatch(text(mcp.root), /DeepSeek Harness 规则已写入/, 'failed write must not display previous success');
+  clickNode(byAriaLabel(mcp.root, '关闭抽屉')); await settle();
+  const otherProject = { id: 'other-project', name: '第二个仓库', remote: 'https://github.com/example/other', memoryCount: 0 };
+  mcp.props.repositories = [project, otherProject];
+  mcp.props.onRepositoryLinked = linked => { mcp.props.repositories = [project, linked]; };
+  await settle();
+  clickNode(byId(mcp.root, 'mcp-project-repository')); await settle();
+  clickNode([...nodes(byId(body, 'mcp-project-repository-options'))].find(node => node.props.title === otherProject.name)); await settle();
+  assert.equal(text(byId(mcp.root, 'mcp-config-state-codex')), '待关联目录');
+  assert.equal(byId(mcp.root, 'mcp-configure-codex').props.disabled, true);
+  assert.equal(byId(mcp.root, 'mcp-write-rule-harness').props.disabled, true);
+  nextChosenDir = '/other-project';
+  clickNode(byId(mcp.root, 'mcp-link-repository')); await settle();
+  assert.deepEqual(calls.findLast(call => call.command === 'repository_link_checkout').args, { id: otherProject.id, path: '/other-project' });
+  clickNode(byId(mcp.root, 'mcp-configure-codex')); await settle();
+  assert.match(text(byId(mcp.root, 'mcp-config-target')), /\/other-project\/\.codex\/config\.toml/);
+  clickNode(byAriaLabel(mcp.root, '关闭预览')); await settle();
+  ruleWriteShouldFail = false;
+  clickNode(byId(mcp.root, 'mcp-write-rule-harness')); await settle();
+  assert.equal(calls.findLast(call => call.command === 'write_mcp_rules').args.projectPath, '/other-project');
   mcp.close();
   mcpRunning = false;
   const stoppedMcp = mount(McpConnection, { workspaceRoot: '/vault' });
   await settle();
-  assert.match(text(stoppedMcp.root), /MCP 服务未启动 · 尚无写回记录/);
+  assert.equal(text(byId(stoppedMcp.root, 'mcp-http-status')), '未启动');
+  assert.equal(text(byId(stoppedMcp.root, 'mcp-project-repository')), '暂无仓库');
   stoppedMcp.close();
   mcpRunning = true;
 
@@ -562,7 +733,17 @@ try {
   assert.ok(calls.some(c => c.command === 'topic_draft_apply' && c.args.id === 'DRAFT-1'));
   rec.close();
 
-  console.log('0.3.0 前端 UI 检查通过：AiHubMix、Key 指南、Codex CLI、文件夹编辑保留 ID、MCP 规则写入/失败抽屉、分项用量、topic_context 与 topic_task_apply');
+  batchFixture = true;
+  const batch = mount(ReconciliationPage, { repositoryId: 'repo-1' });
+  await settle();
+  toggleCheckbox(byId(batch.root, 'reconcile-batch-all'), true); await settle();
+  clickNode(byId(batch.root, 'reconcile-batch-applyTask')); await settle();
+  assert.deepEqual(calls.findLast(call => call.command === 'topic_batch').args, { action: 'applyTask', ids: ['TASK-1', 'TASK-2'] });
+  assert.match(text(batch.root), /采用主题更新 1 项，1 项未完成/);
+  assert.match(text(batch.root), /冲突主题 · 主题或来源已变更/);
+  batch.close();
+
+  console.log('前端 UI 检查通过：MiniMax 站点、Codex、MiniMax Code、Gemini CLI 和 Antigravity CLI、模型悬浮层、MCP 预览与确认、批量整理、分项用量和主题上下文');
 } finally {
   for (const app of apps) app.unmount();
 }

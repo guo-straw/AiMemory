@@ -2,35 +2,32 @@
 
 **简体中文** · [English](README.en.md)
 
-知迹是一款 macOS 和 Windows 桌面应用，帮你找回代码背后的决定。它把 Codex 或 DeepSeek Harness 对话中的结论与逐字原文依据保存为本地 Markdown，按项目归档整理。换一个会话，编码助手也能通过模型上下文协议（MCP）查到这项决定，以及当时为什么这样做。
+知迹是一款 macOS 和 Windows 桌面应用，帮你找回代码背后的决定。它把 Codex、DeepSeek Harness、MiniMax Code、Gemini CLI 和 Antigravity 对话中的结论与逐字原文依据保存为本地 Markdown，按项目归档整理。换一个会话，编码助手也能通过模型上下文协议（MCP）查到这项决定，以及当时为什么这样做。
 
-在 0.3.0 中，知迹主推**助手 MCP 优先写回**：助手在对话结束前提交记忆候选，轮次完成后由知迹校验并采用，从而**减少知迹归档 API 的额外调用**（助手自身在对话与提交过程中仍会消耗其自身模型用量）。
+## v0.3.1 发布亮点
 
-## v0.3.0 发布亮点
-
-- **助手 MCP 优先写回与自动补归档。** Codex 或 DeepSeek Harness 可在对话中调用 `submit_memory` 提交本轮完整候选（无需归档时提交空 `memories` 数组）。回执仅表示接收；轮次成功结束并通过逐字原文、仓库与目标校验后直接采用，**不调用知迹归档聊天 API**。仅当提交缺失或校验未通过时才触发自动补归档，按配置使用聊天 API 或独立 Codex CLI；独立 CLI 不可用或失败时按已配置 API 兜底，API 也不可用时保留待处理。DeepSeek Harness 支持 MCP 接入，不作为 CLI 模型后端。
-- **Git / 文件夹双归属模式与仓库编辑。** 可按 Git 仓库身份或已配置的项目根目录（最具体匹配）归属记忆，未匹配目录的轮次进入待关联状态；切换模式只影响后续归属，不迁移历史记忆。仓库右键菜单支持「编辑」（修改名称或 Git 远程地址时同步更新关联记忆、链接、主题与备份）与「删除」。
-- **独立在线向量队列与查询缓存（可选）。** 记忆正文先保存为本地 Markdown 并写入 SQLite 索引；配置在线向量服务后，由独立队列在线生成向量，内容与服务未变化不重复计算，向量失败可单独重试。存在可用本地记忆向量时，语义检索先复用持久化查询向量缓存，仅在缓存未命中时调用在线向量 API（在线服务离线但缓存命中仍可语义检索）；缺少在线配置、可用记忆向量或请求失败时回退到本地关键词，完整 ID 走本地检索。独立 CLI 不支持向量。
-- **主题工作台、主题任务与按需读取。** 新增主题工作台、用户审核的助手主题草稿、依据与变更追踪、主题整理队列与有界项目上下文预览。相关主题变化时，MCP 检索可附带一个待领取的主题整理任务；旧主题作为可追溯的归纳入口标记为待更新并仅提供索引，不把过期结论当作最新事实。
-- **模型服务与一键规则接入。** 新增 AiHubMix 内置服务、动态模型列表刷新与 API Key 获取指南；MCP 接入支持为 Codex 与 DeepSeek Harness 一键写入用户级或项目级规则，失败时提供目标路径、托管规则复制与回读校验。服务运行、规则写入与真实写回状态分别展示。
-- **分项归档用量与界面细节。** 分别展示助手写回、独立 CLI、归档聊天 API、记忆向量、查询向量与模型测试用量（未报告项标记为未知）；优化星图文件菱形节点与标题避让，Windows 路径在界面中以常规盘符或网络共享路径显示。
+- **批量记忆整理。** 批量创建或刷新主题任务、采用已核对的更新和草稿，逐项查看冲突原因。
+- **跨来源续写。** 不同助手或会话可更新同一仓库的同一事项。详情逐轮显示客户端图标、时间与原文依据，人工确认过的结论变更需采用建议。
+- **应用内配置 MCP。** Codex、MiniMax Code 与 Antigravity 默认按项目配置，写入前预览并保留已有配置。macOS 上的 Gemini 桌面客户端可用本地 MCP 启动命令连接。
+- **模型服务与归档。** MiniMax 聊天 API 支持两个站点。独立 CLI 后端覆盖 Codex、MiniMax Code、Gemini CLI 与 Antigravity。MCP 接入页统一管理助手、规则和自动归档。
+- **会话用量与设置布局。** 会话用量支持更多助手并区分 Codex 和 Antigravity 的 CLI 与客户端。聊天模型 API 和 CLI 布局一致，托盘驻留位于通用设置。
 
 ### 既有核心能力
 
 - **优先级、遗忘与旧记忆整理。** 在详情中切换核心、重要、常规和参考优先级，手动设定的优先级在自动归档后保留；遗忘后暂停向 AI 提供该记忆并随时可恢复。工作台支持全部记忆展示、本地关键词搜索以及「整理旧记忆」预览对比后再应用。
 - **文件快照、记忆包与通知。** 归档明确关联的设计资料时保存本地快照（仅内容变化时新增版本），在星图中显示为菱形节点，支持 ZIP 记忆包导出导入与旧版 JSON 导入；MCP `read_memory` 可按需返回快照本机绝对路径。顶部通知浮层支持「全部已读」并可跳转至对应设置或队列页面。
 
-## 下载 v0.3.0
+## 下载 v0.3.1
 
-升级会沿用原有的记忆库、模型配置、主题配置和归档进度。[查看 v0.3.0 发布说明](https://github.com/guo-straw/KnowTrace/releases/tag/v0.3.0)
+升级会沿用原有的记忆库、模型配置、主题配置和归档进度。[查看 v0.3.1 发布说明](https://github.com/guo-straw/KnowTrace/releases/tag/v0.3.1)
 
 | 平台 | 安装包 |
 | --- | --- |
-| macOS · Apple 芯片（M 系列） | [下载 ARM64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.0/KnowTrace_0.3.0_aarch64.dmg) |
-| macOS · Intel | [下载 x64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.0/KnowTrace_0.3.0_x64.dmg) |
-| Windows · x64 | [下载安装程序](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.0/KnowTrace_0.3.0_x64-setup.exe) |
+| macOS · Apple 芯片（M 系列） | [下载 ARM64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.1/KnowTrace_0.3.1_aarch64.dmg) |
+| macOS · Intel | [下载 x64 DMG](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.1/KnowTrace_0.3.1_x64.dmg) |
+| Windows · x64 | [下载安装程序](https://github.com/guo-straw/KnowTrace/releases/download/v0.3.1/KnowTrace_0.3.1_x64-setup.exe) |
 
-历史版本 [v0.2.9](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.9) · [v0.2.8](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.8) · [v0.2.7](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.7) · [v0.2.6](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.6) · [v0.2.5](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.5)
+历史版本 [v0.3.0](https://github.com/guo-straw/KnowTrace/releases/tag/v0.3.0) · [v0.2.9](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.9) · [v0.2.8](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.8) · [v0.2.7](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.7) · [v0.2.6](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.6) · [v0.2.5](https://github.com/guo-straw/KnowTrace/releases/tag/v0.2.5)
 
 macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序未签名。
 
@@ -44,7 +41,7 @@ macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序�
 
 在示例项目里问「导出进度为什么改成轮询？」，可以查到当时的原因。旧版代理服务会缓冲 SSE 响应，团队因此决定每两秒查询一次，任务结束或离开页面就停止。打开这条记忆，还能看到当时的原话。[查看示例数据](scripts/fixtures/graph-seed.json)
 
-- **按事项归档与续写。** 开启自动归档后，知迹从所选 Codex、DeepSeek Harness 来源中启用后开始且成功完成的根轮次里整理有逐字原文依据的决定。同一事项的后续进展写回原记忆，多轮依据可一起查阅；人工修订过的结论受保护，后续归档仅补充依据或提出待采用建议。
+- **按事项归档与续写。** 开启自动归档后，知迹从所选助手来源中启用后开始且成功完成的根轮次里整理有逐字原文依据的决定。同一事项的后续进展写回原记忆，多轮依据可一起查阅；人工修订过的结论受保护，后续归档仅补充依据或提出待采用建议。
 - **先读摘要，再按需读依据。** 桌面工作台使用本地关键词搜索，不调用模型。MCP `search_memories` 默认最多返回 5 条摘要（5 为默认值而非绝对上限；相关主题变化时可附带一个待领取的主题整理任务），助手再按需调用 `list_memory_sections` 与 `read_memory` 读取指定章节、单轮逐字原文、全文或快照本机路径。
 - **按项目归属与跨仓关联。** 同一轮涉及多个代码库时，记忆按 Git 仓库或已配置项目文件夹归属；同文件的独立修改、功能依赖与跨项目协作可互相关联，并在详情和记忆星图中沿关联浏览。
 - **探索星图与管理项目。** 记忆星图支持 35%–1600% 缩放与标签密度调节。右键侧栏或设置页中的仓库可编辑或删除；删除会移除关联并将文件移入 `.aimemory/trash` 本地回收目录，不改动原始代码项目。
@@ -58,7 +55,7 @@ macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序�
 
 <img src="assets/readme/memory-write.zh.svg" width="900" alt="知迹 0.3.0 记忆写入与更新流程图">
 
-轮次成功后，知迹优先校验（逐字原文、仓库与目标）并采用助手 MCP `submit_memory` 提交，跳过归档聊天 API；若写回缺失或未通过校验，则按配置使用聊天 API 或独立 Codex CLI 自动补归档（独立 CLI 不可用或失败时按已配置 API 兜底，API 也不可用时保留待处理）。
+轮次成功后，知迹优先校验（逐字原文、仓库与目标）并采用助手 MCP `submit_memory` 提交，跳过归档聊天 API；若写回缺失或未通过校验，则按配置使用聊天 API 或独立 CLI 自动补归档（独立 CLI 不可用或失败时按已配置 API 兜底，API 也不可用时保留待处理）。
 
 若采用的是空 `memories` 数组，则不产生记忆或向量；产生记忆且内容需要更新时，先写入本地 Markdown 与 SQLite 索引，仅在同时配置了在线向量服务时才入队异步生成向量。
 
@@ -70,19 +67,29 @@ macOS 安装包使用临时签名，未经 Apple 公证。Windows 安装程序�
 
 完整 ID 直接走本地检索；当存在可用本地记忆向量时，语义检索先复用持久化查询向量缓存（即使在线服务离线，缓存命中仍可完成语义检索），仅缓存未命中才调用在线向量 API，缺少配置、可用记忆向量或请求失败时均回退到本地关键词。若相关记忆变更使主题待更新，检索可附带一个待领取的主题整理任务，待更新主题仅作可追溯索引入口提供。
 
-## 会话用量统计（Codex / DeepSeek Harness）
+## 会话用量统计
 
-在「归档与用量 → 会话用量」查看本机 Codex 和 DeepSeek Harness 的 Token、缓存命中、每日趋势、使用日历与会话、模型、项目汇总，可筛选全部或单一来源并导出带来源标识的 CSV。Codex 扫描数据目录中的 `sessions` 和 `archived_sessions`；Harness 只读其数据根目录（默认 `~/.dsh`，也可选择 `sessions` 子目录）的会话原始记录，支持 V4 分帧 Zstandard 与 JSONL 日志。统计独立于自动归档开关，不改动原始记录。
+在「归档与用量 → 会话用量」查看 Codex CLI、Codex 客户端、DeepSeek Harness、MiniMax Code、Gemini CLI、Antigravity CLI 与 Antigravity 客户端的本机用量。支持按来源、项目或模型筛选，查看会话详情、每日趋势和使用日历，并导出 CSV。统计只读客户端保存的用量，独立于自动归档开关。缺少缓存分项或模型标识时显示为未知。
 
 Harness 用量遵循原生会话模型步骤口径：区分普通会话和子代理，剔除 fork 继承消费，保留真正发生的失败与重试用量；输入 Token 为未缓存输入、缓存读取和缓存写入之和，不重复累加同一步骤结算，也不伪造 Codex 额度快照。压缩、标题生成等辅助请求不在此统计范围内，因此日志统计与参考费用**不等同于服务商完整账单**。
 
 参考费用默认按已收录的官方模型 ID 使用内置 [OpenAI 官方 API 定价](https://developers.openai.com/api/docs/pricing) 与[官方缓存规则](https://developers.openai.com/api/docs/guides/prompt-caching)，可在「定价」表格手动覆盖或恢复官方预设；缺少适用价格或计费依据的用量不估价。统计数据库保存在应用数据目录的 `codex-usage.sqlite`，切换记忆库不会清空用量。
 
+## 助手接入与批量整理
+
+- **批量整理**。在「记忆整理」勾选多项主题，可批量创建或刷新整理任务，复制待领取任务交给已接入的助手，或批量采用已核对的主题更新。主题草稿也支持勾选后批量采用。单项冲突会显示原因，其他项仍可完成。旧记忆承接继续支持逐对核对后批量应用。
+- **MiniMax 聊天模型**。在「设置与接入 → 模型服务」选择 MiniMax 和密钥对应的站点，可刷新模型列表、测试并保存。此预设用于自动补归档的聊天 API，向量模型在向量服务栏配置。
+- **CLI 补归档**。在「模型服务 → 聊天模型 → CLI」可选择 Codex、MiniMax Code、Gemini CLI 或 Antigravity CLI（`agy`）。支持扫描或手选程序、跟随 CLI 模型或指定模型 ID，并测试归档。CLI 失败时可使用已配置的备用聊天 API。[MiniMax Code CLI 文档](https://github.com/MiniMax-AI/minimax-code) · [Gemini CLI 文档](https://geminicli.com/docs/) · [Antigravity CLI 文档](https://antigravity.google/docs/cli/headless/)
+- **自动归档**。在「设置与接入 → MCP 接入」的助手列表勾选来源。Codex 和 Antigravity 的 CLI、客户端可分别勾选，DeepSeek Harness、MiniMax Code 和 Gemini CLI 也支持归档。Gemini 桌面客户端提供本地 MCP 接入。Codex 与 DeepSeek Harness 的助手提交继续走回执校验。
+- **跨来源续写**。不同助手或会话可续写同一仓库中的同一事项。记忆详情的「会话来源」保留每次归档的助手、轮次、时间与逐字依据。人工创建或确认的结论可以接收补充依据，结论变更需人工采用建议。
+- **应用内配置助手 MCP**。在「设置与接入 → MCP 接入」选择项目仓库，再为 Codex、MiniMax Code 或 Antigravity 点击「预览并配置」。项目配置分别写入 `.codex/config.toml`、`.mcp.json` 和 `.agents/mcp_config.json`，已有配置会保留。Codex 与 Antigravity 也支持用户级配置。Antigravity CLI 与客户端使用同一配置入口。DeepSeek Harness 可复制本机地址并添加为 Streamable HTTP 服务。[Codex MCP](https://developers.openai.com/codex/mcp) · [MiniMax Code 配置](https://github.com/MiniMax-AI/minimax-code/blob/main/docs/examples.md#5-connect-an-authenticated-project-mcp-server) · [Antigravity MCP](https://antigravity.google/docs/mcp/)
+- **Gemini 桌面客户端（macOS）**。在知迹「MCP 接入」复制 Gemini 本地 MCP 启动命令。打开 Gemini 桌面客户端的「连接器 → 自定义 → 本地 MCP」，名称填 `KnowTrace`，粘贴启动命令。命令通过标准输入输出连接正在运行的知迹本机 MCP 服务。如果 Gemini 的文件夹访问权限限制了程序启动，可将启动程序导出到 Gemini 已连接的文件夹，再复制导出后的命令。
+
 ## 第一次使用
 
 1. **配置记忆库与项目**：打开「设置与接入 → 记忆库与仓库」，选择本地记忆库目录并接入项目 Git 远程地址，或切换为文件夹模式维护项目根目录。回到工作台点击「新增记忆」即可保存第一条决定。
-2. **连接 MCP 与写入规则**：知迹启动时会自动启动本地 MCP 服务（Streamable HTTP，默认地址 `http://127.0.0.1:37241/mcp`）。在「设置与接入 → MCP 接入」复制连接地址添加到助手配置，并为 Codex 与 DeepSeek Harness 一键写入用户级或项目级规则；写入失败时可复制托管规则区块并点击回读校验，也可按下方示例手动写入项目规则。
-3. **开启自动归档与语义检索（可选）**：在「模型服务」配置聊天服务（支持内置 AiHubMix 等在线 API，或独立 Codex CLI 作为归档聊天后端）以及可选的在线向量服务，再到「自动归档」勾选 Codex 和/或 DeepSeek Harness 并保存。新归档仅处理启用后开始且成功完成的根轮次，不回扫历史或子代理轮次。
+2. **连接 MCP 与写入规则**：知迹启动时会自动启动本地 MCP 服务（Streamable HTTP，默认地址 `http://127.0.0.1:37241/mcp`）。在「设置与接入 → MCP 接入」复制连接地址添加到助手配置，并为 Codex、DeepSeek Harness、MiniMax Code 与 Antigravity 写入适用范围的助手规则；写入失败时可复制托管规则区块并点击回读校验，也可按下方示例手动写入项目规则。
+3. **开启自动归档与语义检索（可选）**：在「模型服务」配置聊天 API 或 CLI 以及可选的在线向量服务，再到「MCP 接入」的助手列表勾选归档来源并保存。新归档仅处理启用后开始且成功完成的根轮次。
 4. **查看访问与用量**：在侧栏「记忆访问」按会话查看查询记录；在「归档与用量」查看归档队列、分项调用统计与本机会话用量。
 
 <details>
@@ -100,7 +107,7 @@ Harness 用量遵循原生会话模型步骤口径：区分普通会话和子代
 
 手动编辑、桌面关键词检索、正文阅读和记忆星图浏览均可离线使用。
 
-- **归档模型服务**：采用有效的助手 MCP `submit_memory` 提交时，知迹不调用归档聊天 API。仅当触发自动补归档时，才将本轮用户消息、助手最终答复、涉及的项目与文件路径及候选事项摘要发给你配置的聊天 API 或本机独立 Codex CLI；独立 CLI 不可用或失败时按已配置 API 兜底，API 也不可用时保留为待处理。
+- **归档模型服务**：采用有效的助手 MCP `submit_memory` 提交时，知迹不调用归档聊天 API。仅当触发自动补归档时，才将本轮用户消息、助手最终答复、涉及的项目与文件路径及候选事项摘要发给你配置的聊天 API 或本机安装的 CLI；独立 CLI 不可用或失败时按已配置 API 兜底，API 也不可用时保留为待处理。
 - **在线向量服务（可选）**：仅在配置在线向量服务后启用。生成记忆向量时发送标题、当前结论与标签，内容和服务未变不重复生成；存在可用本地记忆向量时，语义查询先复用本地缓存的查询向量（在线服务离线但缓存命中仍可语义检索），仅在缓存未命中时发送查询词调用在线向量 API，缺少配置、可用记忆向量或请求失败时回退到本地关键词，完整 ID 走本地检索。
 
 ## 从源码运行

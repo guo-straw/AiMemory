@@ -200,7 +200,7 @@ function openNotificationTarget(target: NotificationTarget) {
         return;
       }
       view.value = 'settings';
-      void nextTick(() => settingsPanel.value?.chooseTab(target === 'archive-settings' ? 'archive' : target));
+      void nextTick(() => settingsPanel.value?.chooseTab(target === 'archive-settings' ? 'mcp' : target));
     });
   }
 }
@@ -240,13 +240,18 @@ function showSettingsSection(section: 'settings') {
   navigate(() => { view.value = section; });
 }
 
-function openArchiveDestination(target: 'archive' | 'settings') {
-  if (target === 'archive') archiveTab.value = 'archive';
+function openArchiveDestination(target: 'archive' | 'settings', tab: 'archive' | 'usage' = 'archive') {
+  if (target === 'archive') archiveTab.value = tab;
+  const showArchiveSettings = () => nextTick(() => settingsPanel.value?.chooseTab('mcp'));
   if (view.value === target) {
     sidebarOpen.value = false;
+    if (target === 'settings') void showArchiveSettings();
     return;
   }
-  navigate(() => { view.value = target; });
+  navigate(() => {
+    view.value = target;
+    if (target === 'settings') void showArchiveSettings();
+  });
 }
 
 async function importedTransfer(result: TransferApplyResult) {
@@ -641,7 +646,7 @@ async function createTopic(input: TopicInput) {
 }
 
 async function handleTopicTaskPrepared(task: TopicTask) {
-  topicTasks.value = [task, ...topicTasks.value.filter(item => item.id !== task.id)];
+  topicTasks.value = [task, ...topicTasks.value.filter(item => item.topicId !== task.topicId)];
   await refreshTopicsAndOrganize();
 }
 
@@ -655,7 +660,7 @@ async function saveAppSettings(input: SettingsInput, settingsTab: 'models' | 'ar
       workspace.value = await workspaceRefresh();
     }
     await updateArchive();
-    notify('模型服务和接入设置已保存');
+    notify('设置已保存');
   } catch (cause) {
     reportError(cause, target);
   } finally {
@@ -1174,227 +1179,230 @@ onBeforeUnmount(() => {
         <button v-if="!loading" class="button primary" @click="openDirectory">
           <FolderOpen :size="17" />选择记忆库目录</button>
       </section>
-      <div v-else-if="view === 'workbench' && workbenchMode !== 'items'" class="workbench-subview">
-        <nav class="workbench-mode-bar glass-surface" aria-label="工作台视图">
-          <button type="button" :class="{ active: false }" data-testid="workbench-tab-items" @click="workbenchMode = 'items'">事项</button>
-          <button type="button" :class="{ active: workbenchMode === 'topics' }" data-testid="workbench-tab-topics" @click="workbenchMode = 'topics'">主题</button>
-          <button type="button" :class="{ active: workbenchMode === 'context' }" data-testid="workbench-tab-context" @click="workbenchMode = 'context'">项目上下文</button>
-        </nav>
-        <TopicWorkbench
-          v-if="workbenchMode === 'topics'"
-          :repository-id="activeRepositoryId"
-          :repositories="repositories"
-          :memories="allMemories"
-          :topics="topics"
-          :tasks="topicTasks"
-          :loading="topicsLoading"
-          :load-error="topicsLoadError"
-          @create-topic="createTopic"
-          @task-prepared="handleTopicTaskPrepared"
-          @open-memory="id => { workbenchMode = 'items'; selectMemory(id); }"
-          @open-reconcile="navigate(() => { view = 'reconcile'; })"
-        />
-        <ProjectContextPanel
-          v-else
-          :repository-id="activeRepositoryId"
-          :repositories="repositories"
-          :topics="topics"
-          @open-topic="() => { workbenchMode = 'topics'; }"
-        />
-      </div>
-      <div v-else-if="view === 'workbench'" class="workbench" :class="{ 'reader-visible': narrowReader }">
-        <section class="memory-list glass-surface" aria-label="仓库记忆">
-          <div class="list-head">
-            <div class="list-heading-row">
-              <h1>仓库记忆</h1>
-              <button class="icon-button" title="重新读取本地文件" aria-label="刷新记忆库" :disabled="loading" @click="refreshWorkspace">
-                <RefreshCw :size="17" :class="{ spinning: loading }" />
-              </button>
-            </div>
-            <p class="repository-subtitle">
-              <GitBranch :size="15" />
+      <div v-else-if="view === 'workbench'" class="workbench-shell">
+        <header class="workbench-topbar glass-surface">
+          <div class="workbench-identity">
+            <h1>仓库记忆</h1>
+            <p class="repository-subtitle workbench-scope">
+              <GitBranch :size="14" />
               <span>{{ activeRepository?.name ?? (isFolderMode ? '所有项目' : '所有仓库') }}</span>
             </p>
-            <div class="search-field" :class="{ 'is-searching': searching }">
-              <Search :size="19" />
-              <input ref="searchInput" v-model="query" aria-label="搜索记忆" :placeholder="activeRepository ? '搜索当前仓库的记忆' : '搜索所有仓库的记忆'" data-testid="memory-search" @keydown.enter="submitSearch($event)" @keydown.up="moveSearchFocus" @keydown.down="moveSearchFocus" />
-              <button v-if="query" class="icon-button" aria-label="清空搜索" @click="clearSearch">
-                <X :size="15" />
-              </button>
-              <kbd v-else>⌘ K</kbd>
-            </div>
-            <nav class="workbench-list-tabs" aria-label="工作台视图">
-              <button type="button" class="active" data-testid="workbench-tab-items" @click="workbenchMode = 'items'">事项</button>
-              <button type="button" data-testid="workbench-tab-topics" @click="workbenchMode = 'topics'">主题</button>
-              <button type="button" data-testid="workbench-tab-context" @click="workbenchMode = 'context'">项目上下文</button>
-            </nav>
-            <div class="list-result-label">
-              <span>{{ keyword ? '搜索结果' : '全部记忆' }}<b>{{ results.length }}</b>
-              </span>
-              <span role="status">{{ searching ? '正在检索…' : searchError ? '检索未完成' : keyword ? '关键词匹配' : '按更新时间' }}</span>
-            </div>
           </div>
-          <div ref="resultScroll" class="result-scroll" :aria-busy="searching">
-            <p v-if="operationError && !narrowReader" class="search-error" role="alert">{{ operationError }}</p>
-            <div v-if="searchError" class="search-error" role="alert" data-testid="search-error">
-              <h2>检索暂不可用</h2>
-              <p>{{ searchError }}</p>
-              <button class="button" @click="submitSearch()">重新检索</button>
-            </div>
-            <button v-for="memory in results" :key="memory.id" class="memory-result" :class="{ selected: selectedMemory?.id === memory.id }" :aria-current="selectedMemory?.id === memory.id || undefined" :data-memory-id="memory.id" :data-priority="memoryPriority(memory)" @click="selectMemory(memory.id)" @keydown.up="moveSearchFocus" @keydown.down="moveSearchFocus">
-              <span class="result-meta">
-                <span>
-                  <i />{{ memory.kind || '工作记录' }} · {{ priorityLabels[memoryPriority(memory)] }}</span>
-                <time>{{ formatDate(memory.updatedAt) }}</time>
-              </span>
-              <h2>{{ memory.title }}</h2>
-              <p v-if="memory.summary">{{ memory.summary }}</p>
-              <span v-if="memory.conclusionState === 'superseded'" class="result-index-state">已被替代</span>
-              <span v-else-if="memory.conclusionState === 'withdrawn'" class="result-index-state">已撤销</span>
-              <span v-if="memory.embeddingStatus === 'pending' || memory.embeddingStatus === 'processing'" class="result-index-state"><Clock3 :size="11" />向量{{ memory.embeddingStatus === 'processing' ? '生成中' : '待生成' }}</span>
-              <span v-else-if="memory.embeddingStatus === 'failed'" class="result-index-state failed">向量生成失败</span>
-              <span v-if="!activeRepositoryId" class="result-repository">{{ repositories.find(repo => repo.id === memory.repositoryId)?.name }}</span>
+          <nav class="workbench-mode-bar" aria-label="工作台视图">
+            <button type="button" :class="{ active: workbenchMode === 'items' }" :aria-current="workbenchMode === 'items' ? 'page' : undefined" data-testid="workbench-tab-items" @click="workbenchMode = 'items'">事项</button>
+            <button type="button" :class="{ active: workbenchMode === 'topics' }" :aria-current="workbenchMode === 'topics' ? 'page' : undefined" data-testid="workbench-tab-topics" @click="workbenchMode = 'topics'">主题</button>
+            <button type="button" :class="{ active: workbenchMode === 'context' }" :aria-current="workbenchMode === 'context' ? 'page' : undefined" data-testid="workbench-tab-context" @click="workbenchMode = 'context'">项目上下文</button>
+          </nav>
+          <div class="workbench-topbar-actions">
+            <button class="icon-button" title="重新读取本地文件" aria-label="刷新记忆库" :disabled="loading" @click="refreshWorkspace">
+              <RefreshCw :size="17" :class="{ spinning: loading }" />
             </button>
-            <div v-if="!results.length && !searching && !searchError" class="list-empty">
-              <Search v-if="keyword" :size="26" />
-              <FolderOpen v-else :size="26" />
-              <h2>{{ keyword ? '没有找到相关记忆' : '仓库记忆会出现在这里' }}</h2>
-              <button v-if="keyword" class="button" @click="clearSearch">清空搜索</button>
-              <button v-else class="button" @click="startEditor()">
-                <Plus :size="15" />新增记忆</button>
-            </div>
           </div>
-          <footer class="list-footer">
-            <Check :size="15" />
-            <span>本地关键词检索</span>
-            <span class="zero-token">不调用模型</span>
-          </footer>
-        </section>
-        <section class="memory-reader" aria-label="记忆详情" :aria-busy="reading">
-          <header class="reader-toolbar">
-            <button class="reader-back" @click="returnToPrevious">
-              <ArrowLeft :size="16" />返回{{ relatedHistory.length ? '上一条记忆' : keyword ? '搜索结果' : '记忆列表' }}</button>
-            <span class="reader-label" :class="{ 'is-scrolled': readerTitleScrolled }" :title="readerTitleScrolled ? selectedMemory?.title : undefined" :aria-hidden="readerTitleScrolled || undefined">
-              <BookOpen v-if="!readerTitleScrolled" :size="16" /><span>{{ readerTitleScrolled ? selectedMemory?.title : '记忆详情' }}</span></span>
-            <div v-if="selectedMemory" class="reader-actions">
-              <button v-if="selectedMemory.retentionState !== 'forgotten'" class="icon-button" aria-label="在星图中查看记忆" title="在星图中查看记忆" data-testid="memory-open-star-map" @click="showStarMap(selectedMemory.id)">
-                <Orbit :size="17" />
-              </button>
-              <button class="text-button original-file" aria-label="打开原文件" title="打开原文件" @click="openOriginal">
-                <FileText :size="15" /><span>打开原文件</span></button>
-              <button class="icon-button" aria-label="编辑记忆" title="编辑记忆" @click="startEditor(selectedMemory)">
-                <SquarePen :size="17" />
-              </button>
-              <button class="icon-button" aria-label="查看更新日志" title="查看更新日志" data-testid="memory-open-update-log" @click="updateLogOpen = true">
-                <History :size="17" />
-              </button>
+        </header>
+        <div v-show="workbenchMode === 'items'" class="workbench" :class="{ 'reader-visible': narrowReader }">
+          <section class="memory-list glass-surface" aria-label="仓库记忆">
+            <div class="list-head">
+              <div class="search-field" :class="{ 'is-searching': searching }">
+                <Search :size="18" />
+                <input ref="searchInput" v-model="query" aria-label="搜索记忆" :placeholder="activeRepository ? '搜索当前仓库的记忆' : '搜索所有仓库的记忆'" data-testid="memory-search" @keydown.enter="submitSearch($event)" @keydown.up="moveSearchFocus" @keydown.down="moveSearchFocus" />
+                <button v-if="query" class="icon-button" aria-label="清空搜索" @click="clearSearch">
+                  <X :size="15" />
+                </button>
+                <kbd v-else>⌘ K</kbd>
+              </div>
+              <div class="list-result-label">
+                <span>{{ keyword ? '搜索结果' : '全部记忆' }}<b>{{ results.length }}</b>
+                </span>
+                <span role="status">{{ searching ? '正在检索…' : searchError ? '检索未完成' : keyword ? '关键词匹配' : '按更新时间' }}</span>
+              </div>
             </div>
-          </header>
-          <p v-if="operationError && narrowReader" class="inline-error reader-action-error" role="alert">{{ operationError }}</p>
-          <div v-if="selectedMemory" :key="selectedMemory.id" ref="readerScroll" class="reader-scroll" :class="{ 'is-reading': reading, 'title-scrolled': readerTitleScrolled }" data-testid="memory-detail" @scroll.passive="updateReaderTitle">
-            <article class="reader-content">
-              <button v-if="graphReaderActive" class="related-return" data-testid="memory-return-star-map" @click="showStarMap(null)">
-                <ArrowLeft :size="15" />返回记忆星图
+            <div ref="resultScroll" class="result-scroll" :aria-busy="searching">
+              <p v-if="operationError && !narrowReader" class="search-error" role="alert">{{ operationError }}</p>
+              <div v-if="searchError" class="search-error" role="alert" data-testid="search-error">
+                <h2>检索暂不可用</h2>
+                <p>{{ searchError }}</p>
+                <button class="button" @click="submitSearch()">重新检索</button>
+              </div>
+              <button v-for="memory in results" :key="memory.id" class="memory-result" :class="{ selected: selectedMemory?.id === memory.id }" :aria-current="selectedMemory?.id === memory.id || undefined" :data-memory-id="memory.id" :data-priority="memoryPriority(memory)" @click="selectMemory(memory.id)" @keydown.up="moveSearchFocus" @keydown.down="moveSearchFocus">
+                <span class="result-meta">
+                  <span>
+                    <i />{{ memory.kind || '工作记录' }} · {{ priorityLabels[memoryPriority(memory)] }}</span>
+                  <time>{{ formatDate(memory.updatedAt) }}</time>
+                </span>
+                <h2>{{ memory.title }}</h2>
+                <p v-if="memory.summary">{{ memory.summary }}</p>
+                <span v-if="memory.conclusionState === 'superseded' || memory.conclusionState === 'withdrawn' || memory.embeddingStatus === 'pending' || memory.embeddingStatus === 'processing' || memory.embeddingStatus === 'failed' || !activeRepositoryId" class="result-tags">
+                  <span v-if="memory.conclusionState === 'superseded'" class="result-index-state">已被替代</span>
+                  <span v-else-if="memory.conclusionState === 'withdrawn'" class="result-index-state">已撤销</span>
+                  <span v-if="memory.embeddingStatus === 'pending' || memory.embeddingStatus === 'processing'" class="result-index-state"><Clock3 :size="11" />向量{{ memory.embeddingStatus === 'processing' ? '生成中' : '待生成' }}</span>
+                  <span v-else-if="memory.embeddingStatus === 'failed'" class="result-index-state failed">向量生成失败</span>
+                  <span v-if="!activeRepositoryId" class="result-repository">{{ repositories.find(repo => repo.id === memory.repositoryId)?.name }}</span>
+                </span>
               </button>
-              <button v-if="relatedHistory.length" class="related-return" @click="returnToPrevious">
-                <ArrowLeft :size="15" />返回上一条记忆
-              </button>
-              <header class="memory-heading">
-                <div class="memory-kicker">
-                  <AppSelect class="priority-select priority-tag" :data-priority="selectedPriority"
-                    :model-value="selectedPriority" :options="priorityOptions" :disabled="changingMemoryState" match-trigger-width
-                    aria-label="记忆优先级" @update:model-value="changeSelectedMemoryPriority">
-                    <template #option="{ option }">
-                      <span class="kind-chip priority-tag" :data-priority="option.value">{{ option.label }}</span>
-                    </template>
-                  </AppSelect>
-                  <span class="kind-chip">{{ selectedMemory.kind }}</span>
-                  <span class="memory-id">{{ selectedMemory.id }}</span>
+              <div v-if="!results.length && !searching && !searchError" class="list-empty">
+                <Search v-if="keyword" :size="24" />
+                <FolderOpen v-else :size="24" />
+                <h2>{{ keyword ? '没有找到相关记忆' : '仓库记忆会出现在这里' }}</h2>
+                <button v-if="keyword" class="button" @click="clearSearch">清空搜索</button>
+                <button v-else class="button" :class="{ 'workbench-empty-action-redundant': !totalMemories }" @click="startEditor()">
+                  <Plus :size="15" />新增记忆</button>
+              </div>
+            </div>
+            <footer class="list-footer">
+              <Check :size="15" />
+              <span>本地关键词检索</span>
+              <span class="zero-token">不调用模型</span>
+            </footer>
+          </section>
+          <section class="memory-reader" aria-label="记忆详情" :aria-busy="reading">
+            <header class="reader-toolbar">
+              <button class="reader-back" @click="returnToPrevious">
+                <ArrowLeft :size="16" />返回{{ relatedHistory.length ? '上一条记忆' : keyword ? '搜索结果' : '记忆列表' }}</button>
+              <span class="reader-label" :class="{ 'is-scrolled': readerTitleScrolled }" :title="readerTitleScrolled ? selectedMemory?.title : undefined" :aria-hidden="readerTitleScrolled || undefined">
+                <BookOpen v-if="!readerTitleScrolled" :size="16" /><span>{{ readerTitleScrolled ? selectedMemory?.title : '记忆详情' }}</span></span>
+              <div v-if="selectedMemory" class="reader-actions">
+                <button v-if="selectedMemory.retentionState !== 'forgotten'" class="icon-button" aria-label="在星图中查看记忆" title="在星图中查看记忆" data-testid="memory-open-star-map" @click="showStarMap(selectedMemory.id)">
+                  <Orbit :size="17" />
+                </button>
+                <button class="text-button original-file" aria-label="打开原文件" title="打开原文件" @click="openOriginal">
+                  <FileText :size="15" /><span>打开原文件</span></button>
+                <button class="icon-button" aria-label="编辑记忆" title="编辑记忆" @click="startEditor(selectedMemory)">
+                  <SquarePen :size="17" />
+                </button>
+                <button class="icon-button" aria-label="查看更新日志" title="查看更新日志" data-testid="memory-open-update-log" @click="updateLogOpen = true">
+                  <History :size="17" />
+                </button>
+              </div>
+            </header>
+            <p v-if="operationError && narrowReader" class="inline-error reader-action-error" role="alert">{{ operationError }}</p>
+            <div v-if="selectedMemory" :key="selectedMemory.id" ref="readerScroll" class="reader-scroll" :class="{ 'is-reading': reading, 'title-scrolled': readerTitleScrolled }" data-testid="memory-detail" @scroll.passive="updateReaderTitle">
+              <article class="reader-content">
+                <button v-if="graphReaderActive" class="related-return" data-testid="memory-return-star-map" @click="showStarMap(null)">
+                  <ArrowLeft :size="15" />返回记忆星图
+                </button>
+                <button v-if="relatedHistory.length" class="related-return" @click="returnToPrevious">
+                  <ArrowLeft :size="15" />返回上一条记忆
+                </button>
+                <header class="memory-heading">
+                  <div class="memory-kicker">
+                    <AppSelect class="priority-select priority-tag" :data-priority="selectedPriority"
+                      :model-value="selectedPriority" :options="priorityOptions" :disabled="changingMemoryState" match-trigger-width
+                      aria-label="记忆优先级" @update:model-value="changeSelectedMemoryPriority">
+                      <template #option="{ option }">
+                        <span class="kind-chip priority-tag" :data-priority="option.value">{{ option.label }}</span>
+                      </template>
+                    </AppSelect>
+                    <span class="kind-chip">{{ selectedMemory.kind }}</span>
+                    <span class="memory-id">{{ selectedMemory.id }}</span>
+                  </div>
+                  <h1 ref="readerTitle" tabindex="-1">{{ selectedMemory.title }}</h1>
+                  <div class="memory-meta">
+                    <span>
+                      <GitBranch :size="15" />{{ currentRepository?.name }}</span>
+                    <span>
+                      <Clock3 :size="15" />更新于 {{ formatDate(selectedMemory.updatedAt) }}</span>
+                    <span>结论依据 {{ selectedMemory.conclusionAsOf ? formatDate(selectedMemory.conclusionAsOf) : '未记录' }}</span>
+                    <div v-if="selectedMemory.conclusionState === 'superseded' || selectedMemory.conclusionState === 'withdrawn' || selectedMemory.supersededBy" class="memory-state-actions">
+                      <span v-if="selectedMemory.conclusionState === 'superseded'" class="kind-chip">已被替代</span>
+                      <span v-if="selectedMemory.conclusionState === 'withdrawn'" class="kind-chip">已撤销</span>
+                      <button v-if="selectedMemory.supersededBy" class="text-button" @click="selectMemory(selectedMemory.supersededBy)">查看承接记忆</button>
+                    </div>
+                  </div>
+                  <div v-if="selectedMemory.tags.length" class="memory-tags">
+                    <span v-for="tag in selectedMemory.tags" :key="tag"># {{ tag }}</span>
+                  </div>
+                </header>
+                <div v-if="selectedMemory.embeddingStatus === 'unconfigured'" class="memory-index-banner" role="status">
+                  <Clock3 :size="16" />
+                  <span>正文已保存，配置向量 API 后可生成检索索引。</span>
+                  <button @click="navigate(() => { view = 'settings'; })">配置向量 API</button>
                 </div>
-                <h1 ref="readerTitle" tabindex="-1">{{ selectedMemory.title }}</h1>
-                <div class="memory-meta">
-                  <span>
-                    <GitBranch :size="15" />{{ currentRepository?.name }}</span>
-                  <span>
-                    <Clock3 :size="15" />更新于 {{ formatDate(selectedMemory.updatedAt) }}</span>
-                  <span>结论依据 {{ selectedMemory.conclusionAsOf ? formatDate(selectedMemory.conclusionAsOf) : '未记录' }}</span>
-                  <div v-if="selectedMemory.conclusionState === 'superseded' || selectedMemory.conclusionState === 'withdrawn' || selectedMemory.supersededBy" class="memory-state-actions">
-                    <span v-if="selectedMemory.conclusionState === 'superseded'" class="kind-chip">已被替代</span>
-                    <span v-if="selectedMemory.conclusionState === 'withdrawn'" class="kind-chip">已撤销</span>
-                    <button v-if="selectedMemory.supersededBy" class="text-button" @click="selectMemory(selectedMemory.supersededBy)">查看承接记忆</button>
+                <div v-else-if="selectedMemory.embeddingStatus === 'pending' || selectedMemory.embeddingStatus === 'processing'" class="memory-index-banner" role="status">
+                  <Clock3 :size="16" />
+                  <span>正文已保存，向量{{ selectedMemory.embeddingStatus === 'processing' ? '正在后台生成' : '等待后台生成' }}。</span>
+                  <button @click="openArchiveDestination('archive')">查看归档</button>
+                </div>
+                <div v-else-if="selectedMemory.embeddingStatus === 'failed'" class="memory-index-banner failed" role="status">
+                  <span>正文已保存，向量生成失败。{{ selectedMemory.embeddingError }}</span>
+                  <button @click="navigate(() => { view = 'archive'; })">查看处理队列</button>
+                </div>
+                <MemoryProvenance :memory="selectedMemory" :adopting="adopting" @adopt="adoptSuggestion" />
+                <MarkdownView :markdown="selectedMemory.markdown" :title="selectedMemory.title" />
+                <div v-if="selectedMemory.source" class="memory-source">
+                  <FileText :size="16" />
+                  <div>
+                    <span>来源说明</span>
+                    <p>{{ selectedMemory.source }}</p>
                   </div>
                 </div>
-                <div v-if="selectedMemory.tags.length" class="memory-tags">
-                  <span v-for="tag in selectedMemory.tags" :key="tag"># {{ tag }}</span>
-                </div>
-              </header>
-              <div v-if="selectedMemory.embeddingStatus === 'unconfigured'" class="memory-index-banner" role="status">
-                <Clock3 :size="16" />
-                <span>正文已保存，配置向量 API 后可生成检索索引。</span>
-                <button @click="navigate(() => { view = 'settings'; })">配置向量 API</button>
-              </div>
-              <div v-else-if="selectedMemory.embeddingStatus === 'pending' || selectedMemory.embeddingStatus === 'processing'" class="memory-index-banner" role="status">
-                <Clock3 :size="16" />
-                <span>正文已保存，向量{{ selectedMemory.embeddingStatus === 'processing' ? '正在后台生成' : '等待后台生成' }}。</span>
-                <button @click="openArchiveDestination('archive')">查看归档</button>
-              </div>
-              <div v-else-if="selectedMemory.embeddingStatus === 'failed'" class="memory-index-banner failed" role="status">
-                <span>正文已保存，向量生成失败。{{ selectedMemory.embeddingError }}</span>
-                <button @click="navigate(() => { view = 'archive'; })">查看处理队列</button>
-              </div>
-              <MemoryProvenance :memory="selectedMemory" :adopting="adopting" @adopt="adoptSuggestion" />
-              <MarkdownView :markdown="selectedMemory.markdown" :title="selectedMemory.title" />
-              <div v-if="selectedMemory.source" class="memory-source">
-                <FileText :size="16" />
-                <div>
-                  <span>来源</span>
-                  <p>{{ selectedMemory.source }}</p>
-                </div>
-              </div>
-              <section class="related-section memory-attachments">
-                <h2><FolderOpen :size="16" />关联文件<span>{{ selectedMemory.attachments?.length ?? 0 }}</span>
-                  <button class="text-button" :disabled="changingAttachment" @click="editAttachment()">添加文件</button>
-                </h2>
-                <div v-for="file in selectedMemory.attachments ?? []" :key="file.fileId" class="related-link attachment-row">
-                  <FileText :size="16" />
-                  <button class="text-button" @click="showFiles(file.fileId, file.versionId)">{{ file.name }}</button>
-                  <small v-if="file.capturedAt">{{ formatDate(file.capturedAt) }}</small>
-                  <small v-if="file.error">{{ file.error }}</small>
-                  <button v-if="file.available" class="text-button" @click="openBackup(file.fileId, file.versionId)">打开备份</button>
-                  <button v-else class="text-button" :disabled="changingAttachment" @click="editAttachment({ action: 'retry', fileId: file.fileId, sourceId: file.sourceId })">重试备份</button>
-                </div>
-              </section>
-              <section v-if="relatedMemories.length" class="related-section">
-                <h2>
-                  <Link2 :size="16" />关联记忆<span>{{ relatedMemories.length }}</span>
-                </h2>
-                <button v-for="item in relatedMemories" :key="item.id" class="related-link" :disabled="!item.memory" @click="openRelated(item.id)">
-                  <FileText :size="16" />
-                  <span>{{ item.memory?.title ?? item.id }}<small>{{ item.memory ? repositories.find(repo => repo.id === item.memory?.repositoryId)?.name : '关联条目暂未找到' }}</small>
-                  </span>
-                  <ArrowRight :size="16" />
-                </button>
-              </section>
-              <div class="file-location" :title="displayPath(selectedMemory.path)">
-                <FileText :size="13" />{{ displayPath(selectedMemory.path) }}</div>
-            </article>
-          </div>
-          <div v-else class="reader-empty">
-            <span class="welcome-mark">
-              <BookOpen :size="31" />
-            </span>
-            <h1>{{ totalMemories ? '选择一条记忆查看详情' : '建立你的记忆库' }}</h1>
-            <button v-if="!totalMemories" class="button primary" @click="startEditor()">
-              <Plus :size="16" />记录第一条记忆</button>
-          </div>
-        </section>
+                <section class="related-section memory-attachments">
+                  <h2><FolderOpen :size="16" />关联文件<span>{{ selectedMemory.attachments?.length ?? 0 }}</span>
+                    <button class="text-button" :disabled="changingAttachment" @click="editAttachment()">添加文件</button>
+                  </h2>
+                  <div v-for="file in selectedMemory.attachments ?? []" :key="file.fileId" class="related-link attachment-row">
+                    <FileText :size="16" />
+                    <button class="text-button" @click="showFiles(file.fileId, file.versionId)">{{ file.name }}</button>
+                    <small v-if="file.capturedAt">{{ formatDate(file.capturedAt) }}</small>
+                    <small v-if="file.error">{{ file.error }}</small>
+                    <button v-if="file.available" class="text-button" @click="openBackup(file.fileId, file.versionId)">打开备份</button>
+                    <button v-else class="text-button" :disabled="changingAttachment" @click="editAttachment({ action: 'retry', fileId: file.fileId, sourceId: file.sourceId })">重试备份</button>
+                  </div>
+                </section>
+                <section v-if="relatedMemories.length" class="related-section">
+                  <h2>
+                    <Link2 :size="16" />关联记忆<span>{{ relatedMemories.length }}</span>
+                  </h2>
+                  <button v-for="item in relatedMemories" :key="item.id" class="related-link" :disabled="!item.memory" @click="openRelated(item.id)">
+                    <FileText :size="16" />
+                    <span>{{ item.memory?.title ?? item.id }}<small>{{ item.memory ? repositories.find(repo => repo.id === item.memory?.repositoryId)?.name : '关联条目暂未找到' }}</small>
+                    </span>
+                    <ArrowRight :size="16" />
+                  </button>
+                </section>
+                <div class="file-location" :title="displayPath(selectedMemory.path)">
+                  <FileText :size="13" />{{ displayPath(selectedMemory.path) }}</div>
+              </article>
+            </div>
+            <div v-else class="reader-empty">
+              <span class="welcome-mark">
+                <BookOpen :size="31" />
+              </span>
+              <h1>{{ totalMemories ? '选择一条记忆查看详情' : '建立你的记忆库' }}</h1>
+              <button v-if="!totalMemories" class="button primary" @click="startEditor()">
+                <Plus :size="16" />记录第一条记忆</button>
+            </div>
+          </section>
+        </div>
+        <div v-if="workbenchMode !== 'items'" class="workbench-subview">
+          <TopicWorkbench
+            v-if="workbenchMode === 'topics'"
+            :repository-id="activeRepositoryId"
+            :repositories="repositories"
+            :memories="allMemories"
+            :topics="topics"
+            :tasks="topicTasks"
+            :loading="topicsLoading"
+            :load-error="topicsLoadError"
+            @create-topic="createTopic"
+            @task-prepared="handleTopicTaskPrepared"
+            @open-memory="id => { workbenchMode = 'items'; selectMemory(id); }"
+            @open-reconcile="navigate(() => { view = 'reconcile'; })"
+          />
+          <ProjectContextPanel
+            v-else
+            :repository-id="activeRepositoryId"
+            :repositories="repositories"
+            :topics="topics"
+            @open-topic="() => { workbenchMode = 'topics'; }"
+          />
+        </div>
       </div>
       <MemoryEditor v-else-if="view === 'editor'" :key="editorKey" ref="editor" :memory="editingMemory" :repositories="repositories" :active-repository-id="activeRepositoryId" :all-memories="allMemories" :saving="saving" :save-error="operationError" @save="saveMemory" @cancel="showWorkbench()" />
-      <ReconciliationPage v-else-if="view === 'reconcile'" :repository-id="activeRepositoryId" @back="showWorkbench()" @open-memory="id => { view = 'workbench'; workbenchMode = 'items'; selectMemory(id); }" @topic-applied="async () => { await refreshTopicsAndOrganize(); notify('主题更新已采用'); }" @applied="async count => { await filesChanged(); await refreshTopicsAndOrganize(); notify(`已整理 ${count} 条记忆`); }" />
+      <ReconciliationPage v-else-if="view === 'reconcile'" :repository-id="activeRepositoryId" @back="showWorkbench()" @open-memory="id => { view = 'workbench'; workbenchMode = 'items'; selectMemory(id); }" @topic-applied="async () => { await refreshTopicsAndOrganize(); notify('主题更新已采用'); }" @batch-changed="refreshTopicsAndOrganize" @applied="async count => { await filesChanged(); await refreshTopicsAndOrganize(); notify(`已整理 ${count} 条记忆`); }" />
       <FileManagement v-else-if="view === 'files'" :key="fileFocus?.id ?? 'files'" :repositories="repositories" :memories="allMemories" :initial-file="fileFocus?.id ?? null" :initial-version="fileFocus?.version ?? null" @changed="filesChanged" @open-memory="id => { view = 'workbench'; graphReaderActive = false; void readMemory(id); }" />
       <MemoryAccessPage v-else-if="view === 'access'" :codex-directory="appSettings?.codexDirectory" />
-      <ArchiveUsagePage v-else-if="view === 'archive'" v-model="archiveTab" :status="archive" :archive-sources="appSettings?.archiveSources" :memories="allMemories" :read-error="archiveReadError" :retrying="retryingArchive" @retry="retryArchive" @open-memory="id => navigate(() => { view = 'workbench'; selectMemory(id); })" @settings="navigate(() => { view = 'settings'; })" />
-      <SettingsPanel v-else-if="view === 'settings' && workspace" ref="settingsPanel" :settings="appSettings" :workspace="workspace" :archive="archive" :saving="savingSettings" :loading="loading" :load-error="settingsLoadError" :refresh-error="operationError" :transferring="transferPanel?.busy" @save="saveAppSettings" @choose-workspace="selectDirectory" @open-workspace="openDirectory" @refresh="refreshWorkspace" @add-repository="navigate(() => { repositoryDialog = true; })" @repository-menu="openRepositoryMenu" @open-archive="openArchiveDestination('archive')">
+      <ArchiveUsagePage v-else-if="view === 'archive'" v-model="archiveTab" :status="archive" :archive-sources="appSettings?.archiveSources" :memories="allMemories" :read-error="archiveReadError" :retrying="retryingArchive" @retry="retryArchive" @open-memory="id => navigate(() => { view = 'workbench'; selectMemory(id); })" @settings="openArchiveDestination('settings')" />
+      <SettingsPanel v-else-if="view === 'settings' && workspace" ref="settingsPanel" :settings="appSettings" :workspace="workspace" :archive="archive" :saving="savingSettings" :loading="loading" :load-error="settingsLoadError" :refresh-error="operationError" :transferring="transferPanel?.busy" @save="saveAppSettings" @choose-workspace="selectDirectory" @open-workspace="openDirectory" @refresh="refreshWorkspace" @add-repository="navigate(() => { repositoryDialog = true; })" @repository-menu="openRepositoryMenu" @repository-linked="repo => { if (workspace) workspace.repositories = workspace.repositories.map(item => item.id === repo.id ? { ...item, root: repo.root } : item); }" @open-archive="openArchiveDestination('archive')" @open-usage="openArchiveDestination('archive', 'usage')">
         <template #theme="{ back }">
           <p v-if="themeLoadError" class="inline-error" role="alert">{{ themeLoadError }}</p>
           <ThemePanel embedded :theme="theme" :saving="savingTheme" @change="changeTheme" @back="back" />
