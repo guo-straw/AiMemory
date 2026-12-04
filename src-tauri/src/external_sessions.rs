@@ -305,9 +305,6 @@ mod tests {
             r#"CREATE TABLE local_runtime_sessions(session_id,project_workspace_dir,workspace_dir,session_kind,parent_session_id);
                CREATE TABLE local_runtime_turn_ingress(session_id,turn_id,status,accepted_at_ms,completed_at_ms);
                CREATE TABLE local_runtime_message_rows(id,session_id,turn_id,role,data_json);
-               INSERT INTO local_runtime_sessions VALUES
-                 ('primary',NULL,'/project','conversation',NULL),
-                 ('extract',NULL,'/private/knowtrace-minimax-fixture','conversation',NULL);
                INSERT INTO local_runtime_turn_ingress VALUES
                  ('primary','old','completed',10,500),('primary','actual','completed',200,500),
                  ('primary','pending','running',200,NULL),('extract','self','completed',200,500);
@@ -317,6 +314,15 @@ mod tests {
                  (3,'primary','actual','assistant','{"msg_content":"answer","finish_reason":"stop"}'),
                  (4,'extract','self','user','{"msg_content":"recursion"}'),
                  (5,'extract','self','assistant','{"msg_content":"skip me","finish_reason":"stop"}');"#,
+        ).unwrap();
+        db.execute(
+            "INSERT INTO local_runtime_sessions VALUES
+             ('primary', NULL, ?1, 'conversation', NULL),
+             ('extract', NULL, ?2, 'conversation', NULL)",
+            [
+                dir.path().join("project"),
+                dir.path().join("knowtrace-minimax-fixture"),
+            ].map(|path| path.to_str().unwrap().to_owned()),
         ).unwrap();
         let baseline = DateTime::from_timestamp_millis(100).unwrap();
         let cutoff = DateTime::from_timestamp_millis(510).unwrap();
